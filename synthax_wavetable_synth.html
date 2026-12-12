@@ -1,0 +1,191 @@
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SynthAX モーフィング・ウェーブテーブル</title>
+  <link rel="stylesheet" href="synthax_browser_synth.css">
+</head>
+<body>
+  <main class="app">
+    <header class="header">
+      <p class="eyebrow">モーフィング・ウェーブテーブル・シンセサイザー</p>
+      <h1>SynthAX ウェーブテーブル</h1>
+      <p class="intro">
+        倍音解析で作成したウェーブテーブルのフレームを読み込み、
+        なめらかに変化する音色をさまざまな音程で演奏できます。
+      </p>
+    </header>
+
+    <section id="generation-panel" class="panel generation-panel" aria-labelledby="generation-heading">
+      <h2 id="generation-heading">Stable Audio で音声を生成</h2>
+      <label for="base-prompt">ベースプロンプト（すべての生成に適用）</label>
+      <textarea id="base-prompt" rows="3" maxlength="4000" aria-describedby="base-prompt-hint">A single isolated musical note from one sound source, monophonic, with a stable pitch throughout. Dry and close recording, no reverb, delay, echo, chorus, or other effects. No chords, melody, overlapping notes, pitch bends, or large pitch changes. No background sounds.</textarea>
+      <p id="base-prompt-hint" class="hint">必要に応じて編集または消去してください。このブラウザーに保存され、下のプロンプトと組み合わせて使用されます。</p>
+      <p id="base-prompt-status" class="status" role="status" aria-live="polite"></p>
+      <label for="generation-prompt">プロンプト</label>
+      <textarea id="generation-prompt" rows="3" maxlength="4000" placeholder="A single sustained violin note, dry and close"></textarea>
+      <div class="play-actions">
+        <button id="generate-audio" type="button" disabled>候補を3つ生成</button>
+        <button id="generate-audio-to-audio" type="button" disabled>固定音声から候補を3つ生成</button>
+        <span id="generation-status" class="status" role="status" aria-live="polite"></span>
+      </div>
+      <p class="hint">ローカルの ComfyUI ブリッジが必要です。候補を1つ選び、先頭2秒を解析します。プロンプトの自動書き換えにより内容が変わる場合があり、指定した条件が必ず守られるとは限りません。</p>
+      <p class="hint">固定音声からの生成には、サーバーに設定された入力 WAV と音声から音声を生成するワークフローを使用します。</p>
+    </section>
+
+    <section id="audio-panel" class="panel audio-panel" aria-labelledby="audio-heading">
+      <h2 id="audio-heading">生成音声の比較</h2>
+      <div id="candidate-list" hidden>
+        <h3>試聴して候補を選択</h3>
+        <div><label><input type="radio" name="candidate" value="1" checked> 候補 1</label><audio id="candidate-1" controls preload="none"></audio><p id="candidate-1-error" class="status" role="status"></p></div>
+        <div><label><input type="radio" name="candidate" value="2"> 候補 2</label><audio id="candidate-2" controls preload="none"></audio><p id="candidate-2-error" class="status" role="status"></p></div>
+        <div><label><input type="radio" name="candidate" value="3"> 候補 3</label><audio id="candidate-3" controls preload="none"></audio><p id="candidate-3-error" class="status" role="status"></p></div>
+        <label><input id="analysis-reverb" type="checkbox"> 指数減衰リバーブを解析（Fit exponential-decay reverb）</label>
+        <div class="play-actions">
+          <button id="analyze-candidate" type="button" disabled>選択した候補を解析</button>
+          <span id="analysis-status" class="status" role="status" aria-live="polite"></span>
+        </div>
+        <progress id="analysis-progress" max="100" value="0" hidden aria-label="解析の進行状況"></progress>
+      </div>
+      <p id="audio-info" class="muted">候補を解析すると SynthAX の再現音と比較できます。</p>
+      <div id="audio-players" hidden>
+        <div>
+          <label for="generated-audio">生成音声（WAV 全体）</label>
+          <audio id="generated-audio" controls preload="none"></audio>
+          <p id="generated-audio-error" class="status" role="status" aria-live="polite"></p>
+        </div>
+        <div>
+          <label for="synthax-audio">SynthAX の再現音（解析した先頭2秒）</label>
+          <audio id="synthax-audio" controls preload="none"></audio>
+          <p id="synthax-audio-error" class="status" role="status" aria-live="polite"></p>
+        </div>
+      </div>
+      <p class="hint">SynthAX の WAV は解析時の再現音であり、鍵盤で演奏するウェーブテーブル音とは異なります。</p>
+    </section>
+
+    <section class="panel file-panel" aria-labelledby="file-heading">
+      <div>
+        <h2 id="file-heading">ウェーブテーブルファイル</h2>
+        <p id="file-name" class="muted">ウェーブテーブルは未読込です</p>
+      </div>
+      <label class="file-button">
+        ウェーブテーブルのフレーム JSON を読み込む
+        <input id="wavetable-file" type="file" accept=".json,application/json">
+      </label>
+      <button id="save-json" type="button" class="secondary" disabled>JSON に名前を付けて保存...</button>
+      <button id="save-all" type="button" class="save-all" disabled>すべて保存</button>
+      <span id="status" class="status" role="status" aria-live="polite">
+        synthax_harmonic_fit_wavetable_frames.json を読み込んでください。
+      </span>
+      <p class="hint">解析した候補、現在のプロンプトと設定、書き出した音をまとめて保存します。先に候補を選んで解析してください。</p>
+      <p id="wavetable-info" class="muted"></p>
+      <p id="loss-info" class="muted" aria-live="polite">損失値：なし</p>
+    </section>
+
+    <section class="panel play-panel" aria-labelledby="play-heading">
+      <div class="section-heading">
+        <div>
+          <h2 id="play-heading">演奏</h2>
+          <p class="muted">鍵盤をクリックするか、パソコンのキーボードを使って演奏できます。</p>
+        </div>
+        <label class="note-control">
+          WAV の発音時間（WAV note length）
+          <span><input id="render-duration" type="number" min="0.1" max="8" step="0.1" value="1.5"> 秒</span>
+        </label>
+      </div>
+      <div class="octave-control" aria-label="鍵盤のオクターブ調整">
+        <button id="octave-down" class="secondary" type="button" aria-label="鍵盤を1オクターブ下げる">オクターブ −</button>
+        <output id="keyboard-range" aria-live="polite">C3 - B4</output>
+        <button id="octave-up" class="secondary" type="button" aria-label="鍵盤を1オクターブ上げる">オクターブ ＋</button>
+      </div>
+      <div id="keyboard" class="keyboard" aria-label="2オクターブのピアノ鍵盤"></div>
+      <div class="play-actions">
+        <button id="export-wav" type="button" disabled>WAV を書き出してダウンロード</button>
+        <span id="playing-note" class="muted">演奏中の音はありません</span>
+      </div>
+      <p class="hint">再生方法は元の音から推定します。速く減衰する音は自然に消えるまで一度再生し、持続音は立ち上がり後の変化が少ない区間を往復ループします。音色は鍵盤を離した後も変化し続けます。ADSR で音量を制御し、正弦波のピッチ LFO を発音中に適用できます。</p>
+    </section>
+
+    <section class="control-grid wavetable-controls">
+      <section class="panel" aria-labelledby="voice-heading">
+        <h2 id="voice-heading">音色（Voice）</h2>
+        <div class="slider-control">
+          <label for="brightness">明るさ（Brightness） <output id="brightness-value"></output></label>
+          <input id="brightness" type="range" min="-5" max="5" step="0.01" value="0">
+        </div>
+        <div class="slider-control">
+          <label for="thickness">太さ（Thickness） <output id="thickness-value"></output></label>
+          <input id="thickness" type="range" min="-5" max="5" step="0.01" value="0">
+          <p class="hint">中央では解析した倍音をそのまま保ちます。調整は演奏中の音と WAV の書き出しに反映されます。</p>
+        </div>
+        <div class="slider-control">
+          <label for="master-gain">全体音量（Master gain） <output id="master-gain-value"></output></label>
+          <input id="master-gain" type="range" min="0" max="1" step="0.001" value="0.3">
+        </div>
+        <div class="slider-control">
+          <label for="noise-gain">ノイズの大きさ（Noise level） <output id="noise-gain-value"></output></label>
+          <input id="noise-gain" type="range" min="0" max="4" step="0.01" value="1">
+          <p class="hint">読み込んだ JSON に含まれる解析済みノイズの大きさを調整します。次に鳴らす音から反映されます。</p>
+        </div>
+        <div class="slider-control">
+          <label for="reverb-gain">リバーブの大きさ（Reverb level） <output id="reverb-gain-value"></output></label>
+          <input id="reverb-gain" type="range" min="0" max="4" step="0.01" value="1">
+          <p class="hint">読み込んだ JSON に含まれる解析済みリバーブの大きさを、鍵盤演奏と WAV 書き出しで調整します。値を上げると音量が大きくなる場合があります。</p>
+        </div>
+        <div class="slider-control">
+          <label for="base-note">書き出す音程（Base note） <output id="base-note-value"></output></label>
+          <input id="base-note" type="range" min="36" max="84" step="1" value="60">
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="envelope-heading">
+        <h2 id="envelope-heading">音量エンベロープ（Volume envelope）</h2>
+        <p class="hint">アタック、ディケイ、サステインの情報が JSON に含まれる場合は読み込みます。リリースは手動で設定します。</p>
+        <div class="adsr-grid">
+          <div class="slider-control"><label for="attack">アタック（Attack） <output id="attack-value"></output></label><input id="attack" type="range" min="0.005" max="2" step="0.005" value="0.05"></div>
+          <div class="slider-control"><label for="decay">ディケイ（Decay） <output id="decay-value"></output></label><input id="decay" type="range" min="0.005" max="2" step="0.005" value="0.25"></div>
+          <div class="slider-control"><label for="sustain">サステイン（Sustain） <output id="sustain-value"></output></label><input id="sustain" type="range" min="0" max="1" step="0.001" value="0.7"></div>
+          <div class="slider-control"><label for="release">リリース（Release） <output id="release-value"></output></label><input id="release" type="range" min="0.005" max="5" step="0.005" value="0.2"></div>
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="filter-heading">
+        <h2 id="filter-heading">ローパスフィルター（Low-pass filter）</h2>
+        <p class="hint">鍵盤演奏と WAV 書き出しの音に適用します。レゾナンスを上げると音量が大きくなる場合があります。</p>
+        <label class="control-row">
+          <span>ローパスフィルターを有効にする（Enable low-pass filter）</span>
+          <input id="filter-enabled" type="checkbox">
+        </label>
+        <div class="slider-control">
+          <label for="filter-cutoff">カットオフ周波数（Cutoff） <output id="filter-cutoff-value"></output></label>
+          <input id="filter-cutoff" type="range" min="0" max="1000" step="1" value="767">
+        </div>
+        <div class="slider-control">
+          <label for="filter-resonance">レゾナンス（Resonance） <output id="filter-resonance-value"></output></label>
+          <input id="filter-resonance" type="range" min="0" max="20" step="0.1" value="0">
+        </div>
+      </section>
+      <section class="panel" aria-labelledby="pitch-lfo-heading">
+        <h2 id="pitch-lfo-heading">ピッチ LFO（Pitch LFO）</h2>
+        <p class="hint">正弦波による音程の揺れを手動で設定します。LFO の推定値を含む旧形式の JSON からは自動設定もできます。発音開始からリリース終了まで適用されます。</p>
+        <label class="control-row">
+          <span>ピッチ LFO を有効にする（Enable pitch LFO）</span>
+          <input id="pitch-lfo-enabled" type="checkbox">
+        </label>
+        <div class="slider-control">
+          <label for="pitch-lfo-rate">速さ（Rate） <output id="pitch-lfo-rate-value"></output></label>
+          <input id="pitch-lfo-rate" type="range" min="0.1" max="20" step="0.01" value="5">
+        </div>
+        <div class="slider-control">
+          <label for="pitch-lfo-depth">深さ（Depth） <output id="pitch-lfo-depth-value"></output></label>
+          <input id="pitch-lfo-depth" type="range" min="0" max="1200" step="1" value="0">
+        </div>
+      </section>
+    </section>
+
+    <footer class="footer">
+      AudioWorklet はオシレーターの位相を連続させながら倍音を補間します。これは近似再生であり、元の音声と完全に一致するものではありません。
+    </footer>
+  </main>
+  <script src="synthax_wavetable_synth.js"></script>
+</body>
+</html>

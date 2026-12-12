@@ -1,0 +1,104 @@
+:root {
+  color-scheme: light;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #172033;
+  background: #f3f5f9;
+  font-synthesis: none;
+}
+
+* { box-sizing: border-box; }
+
+body { margin: 0; }
+
+button, input, select, textarea { font: inherit; }
+
+button, .file-button {
+  border: 0;
+  border-radius: 8px;
+  padding: 0.65rem 0.9rem;
+  color: #fff;
+  background: #3158a6;
+  cursor: pointer;
+  font-weight: 650;
+}
+
+button:hover, .file-button:hover { background: #234482; }
+button:disabled { opacity: 0.5; cursor: not-allowed; }
+button.secondary { color: #263656; background: #e7ebf3; }
+button.secondary:hover { background: #d7dfed; }
+button.save-all { background: #c62828; }
+button.save-all:hover { background: #991b1b; }
+
+.app { width: min(1120px, 100% - 2rem); margin: 0 auto; padding: 1.25rem 0 2rem; }
+.header { padding: 0.5rem 0 1rem; }
+.eyebrow { margin: 0; color: #526a99; font-size: 0.75rem; font-weight: 750; letter-spacing: 0.13em; }
+h1 { margin: 0.25rem 0; font-size: clamp(1.7rem, 4vw, 2.45rem); }
+h2 { margin: 0 0 1rem; font-size: 1.15rem; }
+h3 { margin: 1.2rem 0 0.75rem; font-size: 1rem; }
+.intro, .muted, .hint, .footer { color: #69758b; font-size: 0.9rem; }
+.intro { max-width: 760px; margin: 0.5rem 0; line-height: 1.55; }
+.panel.complete { border: 2px solid #22a45d; }
+#analysis-progress { width: 100%; margin-top: .5rem; accent-color: #22a45d; }
+.panel { min-width: 0; padding: 1.1rem; border: 1px solid #e0e5ef; border-radius: 12px; background: #fff; box-shadow: 0 4px 16px #1720330a; }
+.generation-panel { margin-bottom: 1rem; }
+.generation-panel label { display: block; color: #3a465d; font-size: 0.88rem; }
+.generation-panel textarea { width: 100%; margin-top: 0.4rem; padding: 0.6rem; border: 1px solid #cbd3e1; border-radius: 6px; resize: vertical; }
+.generation-panel #base-prompt-status { margin: 0.4rem 0; min-height: 0; }
+.generation-panel .status { flex: 1 1 auto; }
+.generation-panel #candidate-list > div { margin-bottom: 0.8rem; }
+.generation-panel #candidate-list audio { display: block; width: min(100%, 440px); margin-top: 0.3rem; }
+.generation-panel #candidate-list .status { margin: 0; min-height: 0; }
+.audio-panel { margin-bottom: 1rem; }
+.audio-panel h2 { margin-bottom: 0.4rem; }
+.audio-panel #audio-players:not([hidden]) { display: flex; flex-wrap: wrap; gap: 1rem; }
+.audio-panel #audio-players > div { flex: 1 1 280px; min-width: 0; }
+.audio-panel label { display: block; color: #3a465d; font-size: 0.88rem; margin-bottom: 0.4rem; }
+.audio-panel audio { width: 100%; }
+.audio-panel .status { margin: 0; min-height: 0; }
+.file-panel { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem 1rem; margin-bottom: 1rem; }
+.file-panel h2 { margin: 0 0 0.25rem; }
+.file-panel .muted { margin: 0; }
+.file-panel #wavetable-info, .file-panel #loss-info { flex-basis: 100%; }
+.file-button { position: relative; display: inline-flex; overflow: hidden; align-items: center; }
+.file-button input { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.status { flex: 1 1 100%; min-height: 1.3rem; color: #52627c; font-size: 0.86rem; }
+.status.error { color: #a52c31; }
+.play-panel { margin-bottom: 1rem; }
+.section-heading { display: flex; justify-content: space-between; align-items: start; gap: 1rem; }
+.section-heading h2 { margin-bottom: 0.2rem; }
+.section-heading p { margin: 0; }
+.octave-control { display: flex; align-items: center; gap: 0.65rem; margin-top: 0.9rem; }
+.octave-control button { padding: 0.45rem 0.7rem; }
+.octave-control output { min-width: 5.5rem; color: #3a465d; font-size: 0.9rem; font-weight: 650; text-align: center; }
+.note-control { display: grid; gap: 0.25rem; color: #58647b; font-size: 0.85rem; }
+.note-control span { display: flex; align-items: center; gap: 0.4rem; }
+.note-control input { width: 5rem; padding: 0.3rem; border: 1px solid #cbd3e1; border-radius: 5px; }
+.keyboard { display: grid; grid-template-columns: repeat(12, minmax(36px, 1fr)); gap: 5px; margin-top: 1rem; }
+.key { min-height: 72px; border: 1px solid #c7cfdd; border-radius: 0 0 7px 7px; color: #24314b; background: linear-gradient(#fff, #f1f3f8); touch-action: none; user-select: none; }
+.key.black { color: #fff; border-color: #111827; background: linear-gradient(#44506a, #1d273b); }
+.key.active, .key.black.active { color: #fff; border-color: #1d4e9f; background: #4a77c9; }
+.key span { display: block; font-size: 0.7rem; font-weight: 500; }
+.play-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.8rem; margin-top: 0.9rem; }
+.hint { margin: 0.6rem 0 0; font-size: 0.82rem; }
+.control-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; }
+.control-grid .panel:last-child { grid-column: 1 / -1; }
+.wavetable-controls .panel:last-child { grid-column: auto; }
+.control-row { display: grid; grid-template-columns: 1fr minmax(130px, 0.8fr); gap: 0.75rem; align-items: center; margin: 0.75rem 0; }
+.control-row select { width: 100%; padding: 0.4rem; border: 1px solid #cbd3e1; border-radius: 6px; background: white; }
+.slider-control { display: grid; gap: 0.35rem; margin: 0.85rem 0; }
+.slider-control label { display: flex; justify-content: space-between; gap: 0.75rem; color: #3a465d; font-size: 0.88rem; }
+.slider-control output { color: #536d9e; font-variant-numeric: tabular-nums; }
+.slider-control input { width: 100%; accent-color: #3158a6; }
+.adsr-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 1rem; }
+hr { border: 0; border-top: 1px solid #e8ebf1; margin: 1rem 0; }
+.footer { padding: 1rem 0 0.5rem; }
+
+@media (max-width: 700px) {
+  .app { width: min(100% - 1rem, 560px); padding-top: 0.7rem; }
+  .control-grid { grid-template-columns: 1fr; }
+  .control-grid .panel:last-child { grid-column: auto; }
+  .keyboard { grid-template-columns: repeat(6, minmax(38px, 1fr)); }
+  .section-heading { flex-direction: column; }
+  .file-panel { align-items: stretch; }
+  .file-button, .file-panel button { justify-content: center; }
+}
