@@ -1,5 +1,48 @@
 "use strict";
 
+// 明るさ・太さ（80倍音対応仕様）。UI の -5..+5 を -1..+1 に線形対応させる。
+// 明るさ: 1倍音は不変、倍音番号が2倍になるごとに最大±3dB、+12dB / -18dB で頭打ち。
+// 太さ: 1倍音で最大+6dB、倍音番号の対数で減り、8倍音で0dB。
+// 高域制限: 再生ピッチで14kHzを超える倍音の持ち上げを弱め、18kHz以上は持ち上げない
+// （下げる方向は制限しない）。
+function synthaxHarmonicGainsDb(numHarmonics, brightness, thickness, f0) {
+  const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+  const b = clamp(brightness / 5, -1, 1);
+  const t = clamp(thickness / 5, -1, 1);
+  const gainsDb = [];
+  for (let n = 1; n <= numHarmonics; n += 1) {
+    const log2n = Math.log2(n);
+    let db = n === 1 ? 0 : clamp(b * 3 * log2n, -18, 12);
+    db += t * 6 * Math.max(0, 1 - log2n / 3);
+    if (db > 0) {
+      const freq = n * f0;
+      if (freq > 14000) db *= clamp((18000 - freq) / 4000, 0, 1);
+    }
+    gainsDb.push(db);
+  }
+  return gainsDb;
+}
+
+// 音量補正（normPower 1.0）: 全フレーム・全倍音の二乗和が変換前後で等しくなる
+// 係数を1つだけ返す。フレームごとには補正しないので減衰の形は壊れない。
+function synthaxTimbreNorm(frames, gains) {
+  let before = 0;
+  let after = 0;
+  for (const frame of frames) {
+    for (let i = 0; i < gains.length; i += 1) {
+      const a = frame[i] || 0;
+      before += a * a;
+      const weighted = a * gains[i];
+      after += weighted * weighted;
+    }
+  }
+  if (!(before > 0 && after > 0)) return 1;
+  // 安全のための頭打ち。仕様ファイルの 0.35〜2.0 では明るさ・太さ両方最小のとき
+  // 必要な係数（のこぎり波風で約2.15）に届かず音量が下がってしまうため、
+  // 通常の範囲では効かない 0.25〜4.0 に広げた。
+  return Math.min(4.0, Math.max(0.25, Math.sqrt(before / after)));
+}
+
 class SynthAXWavetableVoice extends AudioWorkletProcessor {
   static get parameterDescriptors() {
     return [{
@@ -18,7 +61,7 @@ class SynthAXWavetableVoice extends AudioWorkletProcessor {
       name: "lfoDepthCents",
       defaultValue: 0,
       minValue: 0,
-      maxValue: 1200,
+      maxValue: 100,
       automationRate: "a-rate",
     }, {
       name: "noiseGain",
@@ -54,27 +97,8 @@ class SynthAXWavetableVoice extends AudioWorkletProcessor {
       ? processorOptions.loopStartTime
       : this.sustainStartTime;
     this.loopEndTime = processorOptions.loopEndTime;
-    this.loopMode = processorOptions.loopMode === "one_shot"
-      ? "one_shot"
-      : "pingpong";
-    this.oneShotEndTime = Math.max(
-      this.sustainStartTime,
-      Number.isFinite(processorOptions.oneShotEndTime)
-        ? processorOptions.oneShotEndTime
-        : this.frameTimes[this.frameTimes.length - 1],
-    );
-    this.oneShotAmplitudeScale = Array.isArray(processorOptions.oneShotAmplitudeScale)
-      ? Float32Array.from(processorOptions.oneShotAmplitudeScale)
-      : new Float32Array();
-    const referencePosition = this.framePositionAt(this.sustainStartTime);
-    this.oneShotReferenceAmplitude = this.oneShotAmplitudeScale.length === this.frames.length
-      ? this.oneShotAmplitudeScale[referencePosition.index]
-        + (
-          this.oneShotAmplitudeScale[referencePosition.nextIndex]
-          - this.oneShotAmplitudeScale[referencePosition.index]
-        ) * referencePosition.mix
-      : 1;
     this.phase = 0;
+    this.timbreCacheKey = null;
     this.lfoPhase = processorOptions.lfoPhaseRadians || 0;
     this.sampleCount = 0;
     this.disposed = false;
@@ -189,9 +213,6 @@ class SynthAXWavetableVoice extends AudioWorkletProcessor {
 
   morphTimeAt(elapsed) {
     const lastFrameTime = this.frameTimes[this.frameTimes.length - 1];
-    if (this.loopMode === "one_shot") {
-      return Math.min(elapsed, lastFrameTime);
-    }
     const loopStart = Math.min(this.loopStartTime, lastFrameTime);
     const loopEnd = Math.min(this.loopEndTime, lastFrameTime);
     const loopDuration = loopEnd - loopStart;
@@ -255,10 +276,19 @@ class SynthAXWavetableVoice extends AudioWorkletProcessor {
     const thickness = parameters.thickness[0];
     const neutralTimbre = brightness === 0 && thickness === 0;
     if (!neutralTimbre) {
-      for (let index = 0; index < this.harmonicWeights.length; index += 1) {
-        const high = Math.min(1, Math.log2(index + 1) / 4);
-        const low = 1 / (1 + (index / 3) ** 2);
-        this.harmonicWeights[index] = 2 ** (brightness * high + thickness * low);
+      // 高域制限には発音ピッチ（LFO 適用前）を使う。つまみ・ピッチが
+      // 変わったときだけ係数と音量補正を再計算する。
+      const f0 = frequencyValues[0];
+      const cacheKey = `${brightness}|${thickness}|${f0}`;
+      if (cacheKey !== this.timbreCacheKey) {
+        this.timbreCacheKey = cacheKey;
+        const gains = synthaxHarmonicGainsDb(
+          this.harmonicWeights.length, brightness, thickness, f0,
+        ).map((db) => 10 ** (db / 20));
+        const norm = synthaxTimbreNorm(this.frames, gains);
+        for (let index = 0; index < gains.length; index += 1) {
+          this.harmonicWeights[index] = gains[index] * norm;
+        }
       }
     }
     for (let sampleIndex = 0; sampleIndex < output.length; sampleIndex += 1) {
@@ -299,8 +329,6 @@ class SynthAXWavetableVoice extends AudioWorkletProcessor {
       const mix2 = mix * mix;
       const mix3 = mix2 * mix;
 
-      let originalSum = 0;
-      let weightedSum = 0;
       for (let harmonicIndex = 0; harmonicIndex < harmonicLimit; harmonicIndex += 1) {
         // Catmull-Rom spline through neighbouring frames, clamped to stay non-negative.
         const p0 = previousFrame[harmonicIndex];
@@ -313,18 +341,14 @@ class SynthAXWavetableVoice extends AudioWorkletProcessor {
           + (2 * p0 - 5 * p1 + 4 * p2 - p3) * mix2
           + (3 * p1 - p0 - 3 * p2 + p3) * mix3
         ));
-        const weighted = neutralTimbre ? amplitude : amplitude * this.harmonicWeights[harmonicIndex];
-        this.harmonicAmplitudes[harmonicIndex] = weighted;
-        if (!neutralTimbre) {
-          originalSum += amplitude;
-          weightedSum += weighted;
-        }
+        this.harmonicAmplitudes[harmonicIndex] = neutralTimbre
+          ? amplitude
+          : amplitude * this.harmonicWeights[harmonicIndex];
       }
-      const gain = neutralTimbre || weightedSum === 0 ? 1 : originalSum / weightedSum;
       for (let harmonicIndex = 0; harmonicIndex < harmonicLimit; harmonicIndex += 1) {
         const nextSine = harmonicSine * cosine + harmonicCosine * sine;
         const nextCosine = harmonicCosine * cosine - harmonicSine * sine;
-        value += gain * this.harmonicAmplitudes[harmonicIndex] * nextSine;
+        value += this.harmonicAmplitudes[harmonicIndex] * nextSine;
         harmonicSine = nextSine;
         harmonicCosine = nextCosine;
       }
@@ -335,31 +359,6 @@ class SynthAXWavetableVoice extends AudioWorkletProcessor {
         }
         value += noiseGain * this.noiseAccumulator[this.noiseHopPosition];
         this.noiseHopPosition += 1;
-      }
-
-      if (
-        this.loopMode === "one_shot"
-        && this.oneShotAmplitudeScale.length === this.frames.length
-      ) {
-        let amplitudeScale = 1;
-        if (elapsed >= this.sustainStartTime) {
-          const sourceAmplitude = this.oneShotAmplitudeScale[framePosition.index]
-            + (
-              this.oneShotAmplitudeScale[framePosition.nextIndex]
-              - this.oneShotAmplitudeScale[framePosition.index]
-            ) * framePosition.mix;
-          amplitudeScale = Math.min(
-            1,
-            sourceAmplitude / Math.max(this.oneShotReferenceAmplitude, 1e-8),
-          );
-        }
-        if (elapsed >= this.oneShotEndTime) {
-          amplitudeScale *= Math.max(
-            0,
-            1 - (elapsed - this.oneShotEndTime) / 0.1,
-          );
-        }
-        value *= amplitudeScale;
       }
 
       output[sampleIndex] = value;

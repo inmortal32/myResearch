@@ -102,3 +102,24 @@ hr { border: 0; border-top: 1px solid #e8ebf1; margin: 1rem 0; }
   .file-panel { align-items: stretch; }
   .file-button, .file-panel button { justify-content: center; }
 }
+
+/* --- 実験用（初心者向け）追加 --- */
+.steps { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0.9rem 0 0; padding: 0; list-style: none; }
+.steps li { padding: 0.35rem 0.8rem; border: 1px solid #cbd3e1; border-radius: 999px; background: #fff; color: #3a465d; font-size: 0.88rem; font-weight: 650; }
+.panel { margin-bottom: 1rem; }
+.control-grid .panel { margin-bottom: 0; }
+button.small { padding: 0.4rem 0.7rem; font-size: 0.85rem; }
+.base-prompt-check { margin-top: 0.9rem; }
+.base-prompt-check textarea { background: #f3f5f9; color: #3a465d; }
+.candidate { margin-bottom: 0.8rem; padding: 0.7rem 0.9rem; border: 1px solid #e0e5ef; border-radius: 10px; }
+.candidate label { font-weight: 650; }
+.candidate audio { display: block; width: min(100%, 440px); margin-top: 0.4rem; }
+.slider-ends { display: flex; justify-content: space-between; gap: 0.75rem; color: #69758b; font-size: 0.78rem; }
+.slider-control input[type="range"] { min-height: 1.6rem; }
+.master-volume { min-width: 180px; margin: 0; }
+.control-row input[type="checkbox"] { width: 1.4rem; height: 1.4rem; accent-color: #3158a6; justify-self: start; }
+.experimenter-panel summary { cursor: pointer; color: #52627c; font-weight: 650; }
+.experimenter-body { margin-top: 0.9rem; }
+.file-button.secondary-file { color: #263656; background: #e7ebf3; }
+.file-button.secondary-file:hover { background: #d7dfed; }
+:focus-visible { outline: 3px solid #7aa2e0; outline-offset: 2px; }

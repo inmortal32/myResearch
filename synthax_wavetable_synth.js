@@ -6,7 +6,12 @@ const blackNotes = new Set([1, 3, 6, 8, 10]);
 const keyboardNoteCount = 24;
 const minKeyboardBaseNote = 0;
 const maxKeyboardBaseNote = 128 - keyboardNoteCount;
-const basePromptStorageKey = "synthax-wavetable-base-prompt";
+// 実験条件をそろえるため、共通の指示文（ベースプロンプト）は固定で編集不可。
+// 生成時は従来どおり「参加者の言葉 + 空行 + この文」で送る。
+const FIXED_BASE_PROMPT = "A single sustained note. A long continuous tone with a stable pitch. Solo instrument, isolated sound, consistent timbre throughout the recording. No musical accompaniment. Clean and clear sound.";
+const legacyBasePromptStorageKey = "synthax-wavetable-base-prompt";
+const experimentTokenStorageKey = "synthax-experiment-token";
+const legacySaveTokenStorageKey = "synthax-save-token";
 
 let wavetableData = null;
 let wavetableJson = null;
@@ -34,22 +39,25 @@ function setStatus(message, isError = false) {
 }
 
 function updateOutputs() {
-  $("brightness-value").value = Number($("brightness").value).toFixed(2);
-  $("thickness-value").value = Number($("thickness").value).toFixed(2);
-  $("master-gain-value").value = Number($("master-gain").value).toFixed(3);
+  const signed = (id) => {
+    const value = Number($(id).value);
+    return value > 0 ? `+${value.toFixed(1)}` : value.toFixed(1);
+  };
+  $("brightness-value").value = signed("brightness");
+  $("thickness-value").value = signed("thickness");
+  $("master-gain-value").value = `${Math.round(Number($("master-gain").value) * 100)}%`;
   $("noise-gain-value").value = Number($("noise-gain").value).toFixed(2);
-  $("reverb-gain-value").value = Number($("reverb-gain").value).toFixed(2);
   $("base-note-value").value = `${midiName(Number($("base-note").value))} (${ $("base-note").value })`;
   for (const id of ["attack", "decay", "release"]) {
     $(`${id}-value`).value = `${Number($(id).value).toFixed(3)} 秒`;
   }
-  $("sustain-value").value = Number($("sustain").value).toFixed(3);
-  $("pitch-lfo-rate-value").value = `${Number($("pitch-lfo-rate").value).toFixed(2)} Hz`;
-  $("pitch-lfo-depth-value").value = `${Number($("pitch-lfo-depth").value).toFixed(0)} セント`;
+  $("sustain-value").value = `${Math.round(Number($("sustain").value) * 100)}%`;
+  $("pitch-lfo-rate-value").value = `1秒に${Number($("pitch-lfo-rate").value).toFixed(1)}回`;
+  $("pitch-lfo-depth-value").value = Number($("pitch-lfo-depth").value).toFixed(0);
   const cutoff = Math.round(filterCutoffHz());
   $("filter-cutoff-value").value = `${cutoff} Hz`;
   $("filter-cutoff").setAttribute("aria-valuetext", `${cutoff} Hz`);
-  $("filter-resonance-value").value = `${Number($("filter-resonance").value).toFixed(1)} dB`;
+  $("filter-resonance-value").value = Number($("filter-resonance").value).toFixed(1);
 }
 
 function filterCutoffHz() {
@@ -63,7 +71,10 @@ function readSynthSettings() {
       thickness: Number($("thickness").value),
       master_gain: Number($("master-gain").value),
       noise_gain: Number($("noise-gain").value),
-      reverb_gain: Number($("reverb-gain").value),
+      // リバーブは実験で使わないため常に0（UIも無い）。
+      reverb_gain: 0,
+      brightness_normalized: Number($("brightness").value) / 5,
+      thickness_normalized: Number($("thickness").value) / 5,
       base_note: Number($("base-note").value),
     },
     volume_envelope: {
@@ -152,14 +163,20 @@ function readPitchLfo(parsed) {
   return result;
 }
 
-function readPlayback(parsed, frames) {
+function readPlayback(parsed, frames, volumeAdsr) {
+  const lastTime = frames[frames.length - 1].time;
+  const attack = volumeAdsr ? volumeAdsr.attack : Number($("attack").value);
+  const fallbackStart = Math.min(attack, Math.max(0, lastTime - 0.5));
+  const fallbackEnd = lastTime > 0 ? Math.min(fallbackStart + 0.5, lastTime) : 1;
   if (!("playback" in parsed)) {
+    const sustainStart = volumeAdsr
+      ? volumeAdsr.attack + volumeAdsr.decay
+      : Number($("attack").value) + Number($("decay").value);
+    const legacyEnd = Math.min(1, lastTime);
     return {
       mode: "pingpong",
-      loopStartTime: null,
-      loopEndTime: 1,
-      endTime: null,
-      oneShotAmplitudeScale: null,
+      loopStartTime: sustainStart < legacyEnd ? sustainStart : fallbackStart,
+      loopEndTime: sustainStart < legacyEnd ? legacyEnd : fallbackEnd,
     };
   }
   const playback = parsed.playback;
@@ -181,11 +198,9 @@ function readPlayback(parsed, frames) {
       throw new Error("ワンショット再生のメタデータが不正です。");
     }
     return {
-      mode: "one_shot",
-      loopStartTime: null,
-      loopEndTime: playback.loop_end_time_seconds,
-      endTime: playback.end_time_seconds,
-      oneShotAmplitudeScale: playback.one_shot_amplitude_scale,
+      mode: "pingpong",
+      loopStartTime: fallbackStart,
+      loopEndTime: fallbackEnd,
     };
   }
   if (
@@ -199,10 +214,10 @@ function readPlayback(parsed, frames) {
   }
   return {
     mode: "pingpong",
-    loopStartTime: playback.loop_start_time_seconds,
-    loopEndTime: playback.loop_end_time_seconds,
-    endTime: null,
-    oneShotAmplitudeScale: null,
+    loopStartTime: playback.loop_start_time_seconds < lastTime
+      ? playback.loop_start_time_seconds : fallbackStart,
+    loopEndTime: playback.loop_start_time_seconds < lastTime
+      ? Math.min(playback.loop_end_time_seconds, lastTime) : fallbackEnd,
   };
 }
 
@@ -334,7 +349,7 @@ function loadWavetable(parsed, fileName) {
   if (frames[0].time !== 0) {
     throw new Error("最初のウェーブテーブルフレームは0秒から始まる必要があります。");
   }
-  const playback = readPlayback(parsed, frames);
+  const playback = readPlayback(parsed, frames, volumeAdsr);
   const noise = isFrameTable ? readNoise(parsed, frames.length) : null;
   const reverb = isFrameTable ? readReverb(parsed) : null;
   const lossDescription = describeLosses(parsed);
@@ -360,22 +375,19 @@ function loadWavetable(parsed, fileName) {
     $("sustain").value = String(volumeAdsr.sustain);
   }
   $("pitch-lfo-enabled").checked = Boolean(pitchLfo && pitchLfo.detected);
+  // 推定値が初心者向けの範囲（速さ0.1〜10回/秒、幅0〜100）を超える場合は丸める。
   $("pitch-lfo-rate").value = String(
-    pitchLfo && pitchLfo.detected ? pitchLfo.rateHz : 5,
+    pitchLfo && pitchLfo.detected ? Math.min(10, Math.max(0.1, pitchLfo.rateHz)) : 5,
   );
   $("pitch-lfo-depth").value = String(
-    pitchLfo && pitchLfo.detected ? pitchLfo.depthCents : 0,
+    pitchLfo && pitchLfo.detected ? Math.min(100, pitchLfo.depthCents) : 25,
   );
   updateOutputs();
   $("file-name").textContent = fileName;
   const description = isFixedTable
     ? "固定テーブル"
     : `${frames.length}フレーム、${frames[frames.length - 1].time.toFixed(2)}秒`;
-  const playbackDescription = isFixedTable
-    ? ""
-    : playback.mode === "one_shot"
-      ? " · ワンショット再生"
-      : " · 往復ループ";
+  const playbackDescription = isFixedTable ? "" : " · 往復ループ";
   $("wavetable-info").textContent =
     `${harmonicCount}倍音 · 元音声の基本周波数 f₀ ${wavetableData.sourceF0.toFixed(2)} Hz · ${description}`
     + playbackDescription
@@ -385,11 +397,7 @@ function loadWavetable(parsed, fileName) {
   $("loss-info").textContent = lossDescription;
   $("save-json").disabled = false;
   $("export-wav").disabled = false;
-  setStatus(
-    volumeAdsr || (pitchLfo && pitchLfo.detected)
-      ? "ウェーブテーブルと利用可能な推定値を読み込みました。ピッチ LFO は検出時に有効になり、リリースは手動で設定します。"
-      : "ウェーブテーブルを読み込みました。鍵盤を演奏すると、なめらかに変化する音色を確認できます。",
-  );
+  setStatus("変換が終わりました。手順3で鍵盤を弾いて音を調整し、手順4で保存してください。");
 }
 
 const workletModuleUrl = new URL("synthax_wavetable_processor.js", window.location.href).href;
@@ -484,9 +492,6 @@ function createVoice(context, midiNote, startTime, destination, settings = readS
         ? table.playback.loopStartTime
         : adsr.attack + adsr.decay,
       loopEndTime: table.playback.loopEndTime,
-      loopMode: table.playback.mode,
-      oneShotEndTime: table.playback.endTime,
-      oneShotAmplitudeScale: table.playback.oneShotAmplitudeScale,
       lfoPhaseRadians: pitchLfoPhase,
     },
   });
@@ -504,33 +509,6 @@ function createVoice(context, midiNote, startTime, destination, settings = readS
   dryGain.connect(volumeGain);
   wetGain.connect(volumeGain);
   volumeGain.connect(master);
-  let convolver = null;
-  let reverbGain = null;
-  let reverbTailSeconds = 0;
-  if (table.reverb) {
-    const reverb = table.reverb;
-    reverbTailSeconds = reverb.impulse.length / reverb.sampleRate;
-    const ratio = reverb.sampleRate / context.sampleRate;
-    const length = Math.max(2, Math.ceil(reverb.impulse.length / ratio));
-    const buffer = context.createBuffer(1, length, context.sampleRate);
-    const data = buffer.getChannelData(0);
-    for (let index = 0; index < length; index += 1) {
-      const position = index * ratio;
-      const left = Math.floor(position);
-      if (left >= reverb.impulse.length) break;
-      const right = Math.min(left + 1, reverb.impulse.length - 1);
-      data[index] = (reverb.impulse[left] * (1 - (position - left))
-        + reverb.impulse[right] * (position - left)) * ratio;
-    }
-    convolver = context.createConvolver();
-    convolver.normalize = false;
-    convolver.buffer = buffer;
-    reverbGain = context.createGain();
-    reverbGain.gain.setValueAtTime(settings.voice.reverb_gain, startTime);
-    volumeGain.connect(convolver);
-    convolver.connect(reverbGain);
-    reverbGain.connect(master);
-  }
   master.connect(destination);
 
   let released = false;
@@ -555,11 +533,6 @@ function createVoice(context, midiNote, startTime, destination, settings = readS
       0.02,
     );
   };
-  const updateReverb = () => {
-    if (reverbGain) {
-      reverbGain.gain.setTargetAtTime(Number($("reverb-gain").value), context.currentTime, 0.02);
-    }
-  };
   const updateTimbre = () => {
     const now = context.currentTime;
     for (const id of ["brightness", "thickness"]) {
@@ -583,27 +556,21 @@ function createVoice(context, midiNote, startTime, destination, settings = readS
           dryGain.disconnect();
           wetGain.disconnect();
           volumeGain.disconnect();
-          if (convolver) convolver.disconnect();
-          if (reverbGain) reverbGain.disconnect();
           master.disconnect();
           activeVoices.delete(voice);
         },
         Math.ceil((noteOffTime - context.currentTime + adsr.release + 0.1
-          + reverbTailSeconds) * 1000),
+          ) * 1000),
       );
     }
   };
-  const voice = { stop, updatePitchLfo, updateFilter, updateReverb, updateTimbre };
+  const voice = { stop, updatePitchLfo, updateFilter, updateTimbre };
   if (context === audioContext) activeVoices.add(voice);
   return voice;
 }
 
 function updateActiveFilters() {
   for (const voice of activeVoices) voice.updateFilter();
-}
-
-function updateActiveReverb() {
-  for (const voice of activeVoices) voice.updateReverb();
 }
 
 function updateActiveTimbre() {
@@ -745,8 +712,7 @@ function encodeWav(audioBuffer) {
 async function renderWav(settings, table) {
   await ensureAudioContext();
   const holdSeconds = settings.render.note_length_seconds;
-  const tailSeconds = Math.max(0.005, settings.volume_envelope.release) + 0.1
-    + (table.reverb ? table.reverb.impulse.length / table.reverb.sampleRate : 0);
+  const tailSeconds = Math.max(0.005, settings.volume_envelope.release) + 0.1;
   const sampleRate = 44100;
   const OfflineContext = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   if (!OfflineContext) throw new Error("このブラウザーはオフライン音声書き出しに対応していません。");
@@ -832,15 +798,56 @@ async function createZip(files) {
   return new Blob([...localParts, ...centralParts, end], { type: "application/zip" });
 }
 
+function selectedImageLabel() {
+  // 画像は紙で配るため、保存時に A / B を選んでもらう（未選択では保存できない）
+  const el = $("image-label");
+  return el && (el.value === "A" || el.value === "B") ? el.value : "";
+}
+
 function updateAllSaveAvailability() {
   const selected = document.querySelector('input[name="candidate"]:checked');
   $("save-all").disabled = jobBusy || allSaveBusy || !loadedAnalysis || !wavetableJson
     || loadedAnalysis.job_id !== candidateJobId
-    || !selected || Number(selected.value) !== loadedAnalysis.candidate;
+    || !selected || Number(selected.value) !== loadedAnalysis.candidate
+    || !selectedImageLabel();
+}
+
+// 実験トークンは実験者が開くURLの ?token= で渡し、sessionStorage に移してURLからは消す。
+// すべての /api/ へのリクエストに X-Experiment-Token ヘッダを付ける
+// （旧 SAVE_TOKEN 方式のサーバーでも通るよう X-Save-Token も同じ値を送る）。
+function captureExperimentTokenFromUrl() {
+  const url = new URL(window.location.href);
+  const token = url.searchParams.get("token");
+  if (token) {
+    sessionStorage.setItem(experimentTokenStorageKey, token);
+    url.searchParams.delete("token");
+    window.history.replaceState(null, "", url);
+  } else if (!sessionStorage.getItem(experimentTokenStorageKey)
+      && sessionStorage.getItem(legacySaveTokenStorageKey)) {
+    sessionStorage.setItem(
+      experimentTokenStorageKey,
+      sessionStorage.getItem(legacySaveTokenStorageKey),
+    );
+  }
+}
+
+function experimentToken() {
+  return sessionStorage.getItem(experimentTokenStorageKey) || "";
+}
+
+// /api/ への fetch はすべてここを通す（config / jobs / analyze / audio / save-all 等）。
+async function apiFetch(path, options = {}) {
+  const headers = new Headers(options.headers || {});
+  const token = experimentToken();
+  if (token) {
+    headers.set("X-Experiment-Token", token);
+    headers.set("X-Save-Token", token);
+  }
+  return fetch(path, { ...options, headers });
 }
 
 async function fetchWav(url, label) {
-  const response = await fetch(url);
+  const response = await apiFetch(url);
   if (!response.ok) throw new Error(`${label}を読み込めませんでした（HTTP ${response.status}）。`);
   const wav = await response.blob();
   if (!wav.size) throw new Error(`${label}が空です。`);
@@ -858,11 +865,13 @@ async function saveAll() {
     format: "synthax-all-save-v1",
     saved_at: new Date().toISOString(),
     prompts: {
-      base_prompt: $("base-prompt").value,
-      user_prompt: $("generation-prompt").value,
+      base_prompt: FIXED_BASE_PROMPT,
+      user_prompt: $("generation-prompt").value.trim(),
+      combined_prompt: [$("generation-prompt").value.trim(), FIXED_BASE_PROMPT].join("\n\n"),
     },
     analysis,
     settings,
+    image_label: selectedImageLabel(),
   };
   allSaveBusy = true;
   updateAllSaveAvailability();
@@ -893,8 +902,21 @@ async function saveAll() {
       ["synthax.wav", fitted],
       ["adjusted.wav", rendered],
     ]);
-    downloadBlob(zip, "synthax_all_save.zip");
-    setStatus("一括保存のダウンロードを開始しました。保存先はブラウザーの設定に従います。");
+    try {
+      // まず RunPod 側（ブリッジ経由で被験者フォルダ）へ保存する
+      const headers = {
+        "Content-Type": "application/zip",
+        "X-Image-Label": selectedImageLabel(),
+        "X-Job-Id": analysis.job_id,
+      };
+      // トークンヘッダは bridgeRequest → apiFetch が付ける。
+      const saved = await bridgeRequest("/api/save-all", { method: "POST", headers, body: zip });
+      setStatus(`保存しました（${saved.participant_id} / 画像${saved.image}）：${saved.path}`);
+    } catch (saveError) {
+      // サーバー保存に失敗してもデータを失わないよう、従来のダウンロードに落とす
+      downloadBlob(zip, "synthax_all_save.zip");
+      setStatus(`サーバーへの保存に失敗したため、ダウンロードしました。実験者に知らせてください。（${saveError.message}）`, true);
+    }
   } catch (error) {
     setStatus(`一括保存に失敗しました：${error.message}`, true);
   } finally {
@@ -917,9 +939,12 @@ function setAnalysisStatus(message, isError = false) {
 }
 
 async function bridgeRequest(path, options) {
-  const response = await fetch(path, options);
-  const body = await response.json();
-  if (!response.ok) throw new Error(body.error || `ブリッジのエラー：${response.status}`);
+  const response = await apiFetch(path, options);
+  let body = {};
+  try { body = await response.json(); } catch (error) { /* JSONでない応答 */ }
+  if (!response.ok) {
+    throw new Error(body.error || `サーバーのエラー（HTTP ${response.status}）`);
+  }
   return body;
 }
 
@@ -931,13 +956,34 @@ function setGenerationButtonsDisabled(disabled) {
   $("generate-audio-to-audio").disabled = disabled || !generationModes.audio;
 }
 
-function setPlayerSource(id, url) {
+// <audio src> では認証ヘッダを付けられないため、音声はヘッダ付きで取得して
+// Blob の object URL を再生する（トークンをURLに載せない）。
+const playerObjectUrls = new Map();
+const playerLoadSequences = new Map();
+
+async function setPlayerSource(id, url) {
   const audio = $(id);
+  const sequence = (playerLoadSequences.get(id) || 0) + 1;
+  playerLoadSequences.set(id, sequence);
   audio.pause();
   $(`${id}-error`).textContent = "";
   $(`${id}-error`).classList.remove("error");
-  audio.src = url;
-  audio.load();
+  try {
+    const response = await apiFetch(url);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const blob = await response.blob();
+    if (playerLoadSequences.get(id) !== sequence) return; // 古い取得結果は捨てる
+    const previous = playerObjectUrls.get(id);
+    const objectUrl = URL.createObjectURL(blob);
+    playerObjectUrls.set(id, objectUrl);
+    audio.src = objectUrl;
+    audio.load();
+    if (previous) URL.revokeObjectURL(previous);
+  } catch (error) {
+    if (playerLoadSequences.get(id) !== sequence) return;
+    $(`${id}-error`).textContent = `音声を読み込めませんでした（${error.message}）。実験者に知らせてください。`;
+    $(`${id}-error`).classList.add("error");
+  }
 }
 
 async function waitForJob(jobId, phase) {
@@ -954,29 +1000,30 @@ async function waitForJob(jobId, phase) {
     } else if (phase === "analyzing" && state.status === "analyzing") {
       const percent = Math.round(Math.min(Math.max(state.progress || 0, 0), 1) * 100);
       $("analysis-progress").value = percent;
-      setAnalysisStatus(`先頭2秒を SynthAX で解析しています... ${percent}%`);
+      setAnalysisStatus(`鍵盤で弾ける音に変換しています… ${percent}%`);
     } else {
       throw new Error(`不明なジョブの状態です：${state.status}`);
     }
     await new Promise((resolve) => window.setTimeout(resolve, 2000));
   }
-  throw new Error("ローカルブリッジの応答待ちがタイムアウトしました。");
+  throw new Error("サーバーの応答待ちがタイムアウトしました。実験者に知らせてください。");
 }
 
 async function generateCandidates(mode = "text") {
   const userPrompt = $("generation-prompt").value.trim();
   if (!userPrompt) {
-    setGenerationStatus("先にプロンプトを入力してください。", true);
+    setGenerationStatus("先に、イメージした音を言葉で入力してください。", true);
     return;
   }
-  const prompt = [userPrompt, $("base-prompt").value.trim()].filter(Boolean).join("\n\n");
+  // 共通の指示文は固定。従来どおり「参加者の言葉 + 空行 + 共通の指示文」で送る。
+  const prompt = [userPrompt, FIXED_BASE_PROMPT].join("\n\n");
   if (Array.from(prompt).length > 4000) {
-    setGenerationStatus("ベースプロンプトとプロンプトの合計は4000文字以内にしてください。", true);
+    setGenerationStatus("入力が長すぎます。もう少し短くしてください。", true);
     return;
   }
   const requestBody = JSON.stringify({ prompt, mode });
   if (new TextEncoder().encode(requestBody).length > 16384) {
-    setGenerationStatus("プロンプトが長すぎて送信できません。短くしてください。", true);
+    setGenerationStatus("入力が長すぎて送信できません。短くしてください。", true);
     return;
   }
   jobBusy = true;
@@ -998,7 +1045,7 @@ async function generateCandidates(mode = "text") {
       setPlayerSource(`candidate-${candidate}`, `/api/jobs/${encodeURIComponent(job.id)}/audio/candidate-${candidate}`);
     }
     $("candidate-list").hidden = false;
-    setGenerationStatus("候補の生成が完了しました。比較欄で試聴し、1つ選んで解析してください。");
+    setGenerationStatus("候補ができました。手順2で聞き比べて、1つ選んでください。");
     $("generation-panel").classList.add("complete");
   } catch (error) {
     setGenerationStatus(`生成に失敗しました：${error.message}`, true);
@@ -1013,7 +1060,7 @@ async function generateCandidates(mode = "text") {
 async function analyzeCandidate() {
   if (!candidateJobId) return;
   const candidate = Number(document.querySelector('input[name="candidate"]:checked').value);
-  const reverb = $("analysis-reverb").checked;
+  const reverb = false; // リバーブは実験で使わない（サーバーは --no-reverb）
   jobBusy = true;
   updateAllSaveAvailability();
   setGenerationButtonsDisabled(true);
@@ -1021,7 +1068,7 @@ async function analyzeCandidate() {
   $("audio-panel").classList.remove("complete");
   $("analysis-progress").value = 0;
   $("analysis-progress").hidden = false;
-  setAnalysisStatus("SynthAX の解析を開始しています...");
+  setAnalysisStatus("変換を開始しています…");
   try {
     await bridgeRequest(`/api/jobs/${encodeURIComponent(candidateJobId)}/analyze`, {
       method: "POST",
@@ -1036,10 +1083,10 @@ async function analyzeCandidate() {
     for (const [id, kind] of [["generated-audio", "generated"], ["synthax-audio", "synthax"]]) {
       setPlayerSource(id, `/api/jobs/${encodeURIComponent(candidateJobId)}/audio/${kind}?run=${encodeURIComponent(state.analysis_id)}`);
     }
-    $("audio-info").textContent = `ジョブ ${candidateJobId} の候補 ${candidate}。`;
+    $("audio-info").textContent = `候補 ${candidate} を変換しました。`;
     $("audio-players").hidden = false;
     $("analysis-progress").value = 100;
-    setAnalysisStatus("選択した候補の解析と読み込みが完了しました。");
+    setAnalysisStatus("変換が終わりました。元の音と変換後の音を聞き比べてください。");
     $("audio-panel").classList.add("complete");
   } catch (error) {
     setAnalysisStatus(`解析に失敗しました：${error.message}`, true);
@@ -1063,48 +1110,44 @@ function setup() {
       $(`${id}-error`).classList.remove("error");
     });
     $(id).addEventListener("error", () => {
-      $(`${id}-error`).textContent = "ローカルブリッジから音声を読み込むか再生することができませんでした。";
+      if ($(id).src) {
+        $(`${id}-error`).textContent = "音声を再生できませんでした。実験者に知らせてください。";
+      }
       $(`${id}-error`).classList.add("error");
     });
   }
-  try {
-    const savedPrompt = window.localStorage.getItem(basePromptStorageKey);
-    if (savedPrompt !== null) $("base-prompt").value = savedPrompt;
-  } catch (error) {
-    $("base-prompt-status").textContent = `保存されたベースプロンプトを読み込めませんでした：${error.message}`;
-    $("base-prompt-status").classList.add("error");
-  }
-  $("base-prompt").addEventListener("input", () => {
-    try {
-      window.localStorage.setItem(basePromptStorageKey, $("base-prompt").value);
-      $("base-prompt-status").textContent = "";
-      $("base-prompt-status").classList.remove("error");
-    } catch (error) {
-      $("base-prompt-status").textContent = `ベースプロンプトをこのブラウザーに保存できませんでした：${error.message}`;
-      $("base-prompt-status").classList.add("error");
-    }
+  // 共通の指示文は固定表示（読み取り専用）。過去の保存値が上書きしないよう消す。
+  $("base-prompt").value = FIXED_BASE_PROMPT;
+  try { window.localStorage.removeItem(legacyBasePromptStorageKey); } catch (error) { /* 無視 */ }
+  $("base-prompt-toggle").addEventListener("click", () => {
+    const wrap = $("base-prompt-wrap");
+    const opening = wrap.hidden;
+    wrap.hidden = !opening;
+    $("base-prompt-toggle").setAttribute("aria-expanded", String(opening));
+    $("base-prompt-toggle").textContent = opening
+      ? "共通の指示文を閉じる"
+      : "共通の指示文を確認する";
   });
-  if (window.location.protocol === "http:" && window.location.hostname === "127.0.0.1") {
-    $("generate-audio").addEventListener("click", () => generateCandidates("text"));
-    $("generate-audio-to-audio").addEventListener("click", () => generateCandidates("audio"));
-    $("analyze-candidate").addEventListener("click", analyzeCandidate);
-    bridgeRequest("/api/config").then((config) => {
-      if (typeof config.text !== "boolean" || typeof config.audio !== "boolean") {
-        throw new Error("ブリッジの設定が不正です。");
-      }
-      generationModes = config;
-      setGenerationButtonsDisabled(false);
-      if (!config.text) {
-        setGenerationStatus("テキスト用のワークフローが設定されていないため、テキストから音声を生成できません。");
-      }
-    }).catch((error) => {
-      setGenerationStatus(`ブリッジの設定を読み込めませんでした：${error.message}`, true);
-    });
-  } else {
-    $("generate-audio").disabled = true;
-    $("generate-audio-to-audio").disabled = true;
-    setGenerationStatus("音声を生成するには、ローカルの ComfyUI ブリッジからこのページを開いてください。");
-  }
+  // RunPod の HTTPS プロキシ経由でも使えるよう、接続先では制限しない。
+  // /api/config が成功したら生成を有効にする。
+  captureExperimentTokenFromUrl();
+  $("generate-audio").addEventListener("click", () => generateCandidates("text"));
+  $("generate-audio-to-audio").addEventListener("click", () => generateCandidates("audio"));
+  $("analyze-candidate").addEventListener("click", analyzeCandidate);
+  bridgeRequest("/api/config").then((config) => {
+    if (typeof config.text !== "boolean" || typeof config.audio !== "boolean") {
+      throw new Error("サーバーの設定が不正です。");
+    }
+    generationModes = config;
+    setGenerationButtonsDisabled(false);
+    if (config.text) {
+      setGenerationStatus("準備ができました。イメージした音を入力してください。");
+    } else {
+      setGenerationStatus("音の生成が設定されていません。実験者に知らせてください。", true);
+    }
+  }).catch((error) => {
+    setGenerationStatus(`サーバーに接続できませんでした（${error.message}）。実験者に知らせてください。`, true);
+  });
   for (const id of ["master-gain", "noise-gain", "base-note", "attack", "decay", "sustain", "release"]) {
     $(id).addEventListener("input", updateOutputs);
   }
@@ -1114,10 +1157,6 @@ function setup() {
       updateActiveTimbre();
     });
   }
-  $("reverb-gain").addEventListener("input", () => {
-    updateOutputs();
-    updateActiveReverb();
-  });
   for (const id of ["pitch-lfo-rate", "pitch-lfo-depth"]) {
     $(id).addEventListener("input", () => {
       updateOutputs();
@@ -1157,6 +1196,7 @@ function setup() {
     }
   });
   $("save-json").addEventListener("click", saveWavetableJson);
+  $("image-label").addEventListener("change", updateAllSaveAvailability);
   $("save-all").addEventListener("click", saveAll);
   $("export-wav").addEventListener("click", () => {
     exportWav().catch((error) => setStatus(`WAV の書き出しに失敗しました：${error.message}`, true));
