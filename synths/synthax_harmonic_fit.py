@@ -6,7 +6,6 @@ import argparse
 import json
 import math
 from pathlib import Path
-from typing import TypedDict
 
 import crepe
 import flax.linen as nn
@@ -21,14 +20,6 @@ from synthax.synth import BaseSynth
 
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
-
-
-class PlaybackSettings(TypedDict):
-    mode: str
-    loop_start_time_seconds: float | None
-    loop_end_time_seconds: float
-    end_time_seconds: float
-    one_shot_amplitude_scale: list[float] | None
 
 
 class HarmonicFitSynth(BaseSynth):
@@ -766,85 +757,6 @@ def _estimate_volume_adsr(
     }
 
 
-def _estimate_playback_settings(
-    global_amp_raw: np.ndarray,
-    sample_rate: int,
-    reference_audio_samples: int,
-    volume_adsr: dict[str, float],
-) -> PlaybackSettings:
-    raw_track = np.asarray(global_amp_raw, dtype=np.float64).reshape(-1)
-    if raw_track.size < 3 or sample_rate <= 0 or reference_audio_samples <= 0:
-        raise ValueError("The amplitude track is too short to estimate playback mode")
-    if not np.isfinite(raw_track).all():
-        raise ValueError("The amplitude track contains non-finite values")
-
-    amplitude = 2.0 * np.exp(-np.logaddexp(0.0, -raw_track)) ** math.log(10.0)
-    frame_times = np.linspace(
-        0.0,
-        reference_audio_samples / sample_rate,
-        num=amplitude.size,
-    )
-    frame_interval = float(np.median(np.diff(frame_times)))
-    smoothing_frames = max(3, int(math.ceil(0.05 / frame_interval)))
-    if smoothing_frames % 2 == 0:
-        smoothing_frames += 1
-    padded = np.pad(
-        amplitude,
-        (smoothing_frames // 2, smoothing_frames // 2),
-        mode="edge",
-    )
-    smoothed = np.convolve(
-        padded,
-        np.ones(smoothing_frames) / smoothing_frames,
-        mode="valid",
-    )
-    peak = float(np.max(smoothed))
-    tail_frames = max(3, int(math.ceil(smoothed.size * 0.15)))
-    tail_level = float(np.median(smoothed[-tail_frames:]))
-    loop_start = volume_adsr["attack_seconds"] + volume_adsr["decay_seconds"]
-    duration = float(frame_times[-1])
-
-    threshold = peak * 0.01
-    required_below_frames = max(2, int(math.ceil(0.05 / frame_interval)) + 1)
-    peak_index = int(np.argmax(smoothed))
-    threshold_index: int | None = None
-    for index in range(peak_index, smoothed.size - required_below_frames + 1):
-        if np.all(smoothed[index:index + required_below_frames] <= threshold):
-            threshold_index = index
-            break
-
-    tail_half = max(1, tail_frames // 2)
-    tail_start_level = float(np.median(smoothed[-tail_frames:-tail_half]))
-    tail_end_level = float(np.median(smoothed[-tail_half:]))
-    tail_is_falling = tail_end_level <= tail_start_level * 0.75
-    is_percussive = (
-        peak > 1e-8
-        and tail_level / peak <= 0.2
-        and (tail_is_falling or threshold_index is not None)
-    )
-    if not is_percussive:
-        return {
-            "mode": "pingpong",
-            "loop_start_time_seconds": loop_start,
-            "loop_end_time_seconds": duration,
-            "end_time_seconds": duration,
-            "one_shot_amplitude_scale": None,
-        }
-
-    end_time = max(
-        loop_start,
-        float(frame_times[threshold_index]) if threshold_index is not None else duration,
-    )
-
-    return {
-        "mode": "one_shot",
-        "loop_start_time_seconds": None,
-        "loop_end_time_seconds": end_time,
-        "end_time_seconds": end_time,
-        "one_shot_amplitude_scale": None,
-    }
-
-
 def _find_low_variation_loop_region(
     frame_times: np.ndarray,
     frame_profiles: np.ndarray,
@@ -944,41 +856,22 @@ def _write_wavetable_frames(
     if active_harmonics.size == 0:
         raise ValueError("The generated wavetable contains no active harmonics")
     frame_profiles = frame_profiles[:, : int(active_harmonics[-1]) + 1]
-    playback = _estimate_playback_settings(
-        global_amp_raw,
-        sample_rate,
-        reference_audio_samples,
-        volume_adsr,
+    stable_region = _find_low_variation_loop_region(
+        frame_times,
+        frame_profiles,
+        volume_adsr["attack_seconds"],
     )
-    if playback["mode"] == "pingpong":
-        stable_region = _find_low_variation_loop_region(
-            frame_times,
-            frame_profiles,
-            volume_adsr["attack_seconds"],
-        )
-        if stable_region is None:
-            stable_region = (float(frame_times[-2]), float(frame_times[-1]))
-            print("Warning: no frames after attack; looping the final frame interval.")
-        elif stable_region[1] - stable_region[0] < 0.5 - 1e-9:
-            print("Warning: less than 0.5 seconds available after attack; using the remaining interval.")
-        playback["loop_start_time_seconds"] = stable_region[0]
-        playback["loop_end_time_seconds"] = stable_region[1]
-        playback["end_time_seconds"] = stable_region[1]
-    else:
-        playback["end_time_seconds"] = min(
-            playback["end_time_seconds"],
-            frame_end,
-        )
-        playback["loop_end_time_seconds"] = playback["end_time_seconds"]
-        source_amplitude = np.sum(harmonic_tracks, axis=0)
-        amplitude_peak = float(np.max(source_amplitude))
-        if amplitude_peak <= 0 or not np.isfinite(amplitude_peak):
-            raise ValueError("The source amplitude envelope is not usable")
-        playback["one_shot_amplitude_scale"] = np.clip(
-            np.interp(frame_times, source_times, source_amplitude) / amplitude_peak,
-            0.0,
-            1.0,
-        ).tolist()
+    if stable_region is None:
+        stable_region = (float(frame_times[-2]), float(frame_times[-1]))
+        print("Warning: no frames after attack; looping the final frame interval.")
+    elif stable_region[1] - stable_region[0] < 0.5 - 1e-9:
+        print("Warning: less than 0.5 seconds available after attack; using the remaining interval.")
+    playback = {
+        "mode": "pingpong",
+        "loop_start_time_seconds": stable_region[0],
+        "loop_end_time_seconds": stable_region[1],
+        "end_time_seconds": stable_region[1],
+    }
     if frame_end < duration:
         f0_track = np.asarray(f0_hz, dtype=np.float64).reshape(-1)
         source_f0_hz = float(

@@ -1,0 +1,31 @@
+# SynthAX / CREPE analysis dependencies for a Linux + NVIDIA GPU pod (RunPod RTX 4090).
+#
+# Versions are the SAME pins as synths/Requirements.txt (the existing Windows
+# Python 3.10 environment) so analysis behaviour matches the local setup.
+# The only changes are the CUDA extras:
+#   jax[cuda12]          -> JAX GPU plugin (SynthAX fitting on GPU)
+#   tensorflow[and-cuda] -> TensorFlow GPU libraries (CREPE pitch estimation)
+#
+# UNVERIFIED on a real pod. Known risks to check during the 1-pod dry run:
+#   * Python version: prefer 3.11 (setup_pod.sh picks python3.11 if present).
+#     TensorFlow / CREPE 0.0.16 availability depends on the Python version.
+#   * jax[cuda12] and tensorflow[and-cuda] both bundle CUDA/cuDNN libraries;
+#     if pip reports a resolver conflict, drop "[and-cuda]" first (plain
+#     tensorflow==2.21.0) and check whether TensorFlow still sees the GPU
+#     via the pod image's system CUDA. CREPE on CPU is a workable fallback
+#     (2 s of audio), while JAX on GPU is the important part.
+#   * Preinstall setuptools and wheel, then use pip install --no-build-isolation
+#     if a source build fails (same note as synths/Requirements.txt).
+setuptools==80.9.0
+wheel==0.48.0
+crepe==0.0.16
+tensorflow[and-cuda]==2.21.0
+keras==3.12.4
+synthax==0.2.2
+jax[cuda12]==0.6.2
+jaxlib==0.6.2
+flax==0.10.7
+optax==0.2.8
+numpy==2.2.6
+matplotlib==3.10.9
+soundfile==0.14.0
