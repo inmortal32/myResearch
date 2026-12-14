@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import json
 import math
+import os
+import time
 from pathlib import Path
 
 import crepe
@@ -216,10 +218,42 @@ def _prepare_source(
     if not np.isfinite(mono_audio).all():
         raise ValueError(f"{input_path} contains non-finite audio samples")
 
-    print(f"Analyzing {input_path} ({sample_rate} Hz, {mono_audio.size} samples)")
-    f0_times, detected, f0_confidence, _ = crepe.predict(
-        mono_audio, sample_rate, step_size=frame_ms, viterbi=True, verbose=0,
-    )
+    print(f"Analyzing {input_path} ({sample_rate} Hz, {mono_audio.size} samples)", flush=True)
+    # CREPE (TensorFlow/Keras) を GPU で実行する。解析条件は従来どおり
+    # model_capacity='full'（既定）/ center=True（既定）/ viterbi=True。
+    # CREPE_DEVICE=cpu で CPU 実行に切り替えられる（切り分け用）。
+    crepe_started = time.monotonic()
+    device_name = "/CPU:0"
+    tf = None
+    try:
+        import tensorflow as tf
+
+        gpus = tf.config.list_physical_devices("GPU")
+        print(f"TensorFlow GPUs: {gpus}", flush=True)
+        if gpus and os.environ.get("CREPE_DEVICE", "gpu").lower() != "cpu":
+            for gpu in gpus:
+                try:
+                    tf.config.experimental.set_memory_growth(gpu, True)
+                except RuntimeError:
+                    pass  # 初期化済みなら TF_FORCE_GPU_ALLOW_GROWTH に任せる
+            tf.config.set_soft_device_placement(True)
+            device_name = "/GPU:0"
+        elif not gpus:
+            print("WARNING: TensorFlow が GPU を見ていないため CREPE は CPU 実行", flush=True)
+    except Exception as error:  # TensorFlow が読めなくても従来どおり CREPE に任せる
+        print(f"WARNING: TensorFlow GPU 確認に失敗 ({error}); CREPE は既定配置", flush=True)
+        tf = None
+    print(f"CREPE device: {device_name}", flush=True)
+    if tf is not None:
+        with tf.device(device_name):
+            f0_times, detected, f0_confidence, _ = crepe.predict(
+                mono_audio, sample_rate, step_size=frame_ms, viterbi=True, verbose=0,
+            )
+    else:
+        f0_times, detected, f0_confidence, _ = crepe.predict(
+            mono_audio, sample_rate, step_size=frame_ms, viterbi=True, verbose=0,
+        )
+    print(f"CREPE seconds: {time.monotonic() - crepe_started:.1f}", flush=True)
     f0_hz = np.asarray(detected, dtype=np.float32).reshape(1, -1)
     f0_times = np.asarray(f0_times, dtype=np.float64).reshape(-1)
     f0_confidence = np.asarray(f0_confidence, dtype=np.float32).reshape(-1)

@@ -68,8 +68,10 @@ COMFYUI_TEMP_DIR="$RUNTIME_DIR/comfyui-temp"
 COMFYUI_INPUT_DIR="$RUNTIME_DIR/comfyui-input"
 COMFYUI_USER_DIR="$RUNTIME_DIR/comfyui-user"
 export EXPERIMENT_JOBS_DIR="${EXPERIMENT_JOBS_DIR:-$RUNTIME_DIR/jobs}"
-# 共有リポジトリ／venv の中に __pycache__ を書かせない（8ポッド同時書き込み回避）
-export PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-$RUNTIME_DIR/pycache}"
+# 共有リポジトリ／venv の中に __pycache__ を書かせない（8ポッド同時書き込み回避）。
+# 置き場所はコンテナディスク（/tmp）にする: /workspace はネットワークFSで、
+# 解析プロセスの import（TensorFlow/JAX の大量モジュール）が毎回遅くなるため。
+export PYTHONPYCACHEPREFIX="${PYTHONPYCACHEPREFIX:-/tmp/myresearch-pycache-$PARTICIPANT_ID}"
 LOG_DIR="$RUNTIME_DIR/logs"
 COMFYUI_LOG="$LOG_DIR/comfyui-$(date +%Y%m%d-%H%M%S).log"
 mkdir -p "$EXPERIMENT_DATA_DIR/$PARTICIPANT_ID" \
