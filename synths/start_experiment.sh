@@ -98,6 +98,11 @@ echo "jobs dir: $EXPERIMENT_JOBS_DIR"
 
 SYNTHAX_VENV_DIR="$(cd "$(dirname "$SYNTHAX_PYTHON")/.." && pwd)"
 NVIDIA_LIB_DIRS="$(find "$SYNTHAX_VENV_DIR" -path '*/site-packages/nvidia/*/lib' -type d 2>/dev/null | tr '\n' ':')"
+# 解析側（TensorFlow/JAX）用に synthax venv の CUDA ライブラリを足す。
+# ただし ComfyUI（torch）には渡さない: 世代の違う cuBLAS/cuDNN を先に
+# 読んで生成が落ちるため（2026-12-14 RTX PRO 4000 で発生）。
+# ComfyUI 起動サブシェルでは元の値に戻す（下の起動箇所）。
+ORIGINAL_LD_LIBRARY_PATH="${LD_LIBRARY_PATH:-}"
 export LD_LIBRARY_PATH="${NVIDIA_LIB_DIRS}${LD_LIBRARY_PATH:-}"
 # テンプレート同梱 ComfyUI 検出: 18188 本体 + 8188 認証プロキシを
 # /start.sh が監視しており、プロキシだけ止めても復活する。
@@ -121,6 +126,12 @@ fi
 echo "== Start ComfyUI on 127.0.0.1:8188 (pod-internal only) =="
 (
   cd "$COMFYUI_DIR"
+  # 解析用に足した LD_LIBRARY_PATH を ComfyUI には渡さない（上記コメント参照）
+  if [ -n "$ORIGINAL_LD_LIBRARY_PATH" ]; then
+    export LD_LIBRARY_PATH="$ORIGINAL_LD_LIBRARY_PATH"
+  else
+    unset LD_LIBRARY_PATH
+  fi
   exec "$COMFYUI_PYTHON" main.py --listen 127.0.0.1 --port 8188 \
     --output-directory "$COMFYUI_OUTPUT_DIR" \
     --temp-directory "$COMFYUI_TEMP_DIR" \
