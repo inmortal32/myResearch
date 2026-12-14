@@ -1,8 +1,16 @@
 # RunPod / GPU 運用ガイド（実験システム v2）
 
 対象: 1ポッド=1被験者、最大8ポッド同時（RTX 4090 24GB 想定、Secure Cloud）。
-**実ポッド・実 ComfyUI・実 GPU では未検証。** まず1ポッドで最後まで通し、
-生成3候補と解析（400ステップ）の所要時間を実測してから8ポッドに展開すること。
+2026-12-13/14 に1ポッドで実証済み: RTX 4090、テンプレート
+`runpod/comfyui:4.1.0-comfyuiv0.46.0-cuda12.8`、コンテナディスク150GB、
+Volume Disk 50GB、公開ポート `8888,8765` のみ。生成は高速、解析は
+venv をコンテナディスクに置いて約20秒、保存zip（2.3M）が
+`/workspace/experiment/P000/` にできた。
+重要: `/workspace` はネットワークFSで venv の import が極端に遅い
+（TensorFlow import 68〜77秒 → コンテナディスクで約3秒）。
+venv と ComfyUI 本体は各ポッドの `/opt`、モデルと実験データは
+`/workspace` に置く。コンテナディスクは停止/終了で消えるので、
+ポッド起動ごとに setup を実行して /opt へ直接インストールする。
 
 ## 構成
 
@@ -41,18 +49,20 @@ RunPod プロキシ → ブリッジ synths/comfyui_server.py（0.0.0.0:8765、�
 
 ## 1ポッドでの手順（まずこれで検証）
 
-1. RunPod Secure Cloud で RTX 4090 ポッドを作成。**Expose HTTP Ports は `8765` のみ**
+1. RunPod Secure Cloud で RTX 4090 ポッドを作成。**Expose HTTP Ports は `8888,8765`**（8888は作業用JupyterLab）
    （8188 を公開しない）。ボリュームは `/workspace` にマウントされる構成にする。
 2. リポジトリを `/workspace/myResearch` に配置（git clone またはアップロード）。
    ローカルで使っている **API形式ワークフローJSON** もポッドに置く
    （例 `/workspace/workflow-api.json`）。モデルファイル名・ノード構成は
    ワークフローが正であり、ここでは推測しない。
-3. モデル（Stable Audio 3 Medium 本体、テキストエンコーダ、必要なら VAE 等）を
-   ローカル ComfyUI の `models/` と**同じサブフォルダ・同じファイル名**で配置する。
-   入手元URLが確実な場合のみ `STABLE_AUDIO_MODEL_URL` / `TEXT_ENCODER_URL` で
-   ダウンロードできる（配置先ファイル名は `STABLE_AUDIO_MODEL_FILE` /
-   `TEXT_ENCODER_FILE` でワークフローの参照名に合わせる）。
-   LF_SaveAudio ノードはローカルの `custom_nodes` から同じ版をコピーするのが確実。
+3. モデルは setup が Hugging Face からポッドへ直接ダウンロードする
+   （`DOWNLOAD_MODELS=0` で停止可。自宅から約14GBをアップロードしない）:
+   `Comfy-Org/stable-audio-3` の
+   `checkpoints/stable_audio_3_medium.safetensors`（8.6G）と
+   `text_encoders/t5gemma_b_b_ul2.safetensors`（1.2G）、
+   `Comfy-Org/Qwen3.5` の `text_encoders/qwen3.5_2b_bf16.safetensors`（4.3G）。
+   配置先は `/workspace/ComfyUI/models/` 配下（共有可）。
+   LF_SaveAudio は `lucafoscili/lf-nodes` を clone する。
 4. セットアップ:
    ```bash
    cd /workspace/myResearch   # synths/ にスクリプト一式を置いた構成
@@ -78,8 +88,33 @@ RunPod プロキシ → ブリッジ synths/comfyui_server.py（0.0.0.0:8765、�
   トークンは全ポッド共通にしない（1つ漏れても他ポッドに入れないため）。
 - Secure Cloud で同一データセンターに8台確保できるかは事前に確認する。
   確保できない場合は複数DCに分かれてもよい（下記ストレージのケースC）。
-  システム側はポッド間共有を前提にしていない。
-- 各ポッドで setup → start し、被験者URLを1人ずつ渡す。
+- **共有ネットワークボリューム（ケースA）で共有するのはモデルと実験データだけ。**
+  venv と ComfyUI 本体は各ポッドのコンテナディスク `/opt` に
+  setup で入れる（/workspace 上の venv は import が遅すぎるため共有しない）。
+  8ポッドが同じ `/workspace`（モデル・実験データ）をマウントし、
+  `start_experiment.sh` が書き込み先を被験者ごとに分ける:
+  ComfyUI の output / temp / input / user、生成候補・解析結果（jobs）、
+  ログ、Python の `__pycache__` はすべて
+  `/workspace/runtime/<PARTICIPANT_ID>/` 配下。保存zipは従来どおり
+  `/workspace/experiment/<PARTICIPANT_ID>/`。
+  共有するのはモデルと実験データだけになる。
+- 生成・解析の計算は各ポッドの GPU が行うので、8人同時でも
+  他の人の生成・解析を待つことはない。共有ディスクへの書き込みは
+  小さい音声ファイル程度。起動直後に8台が一斉にモデル（約10GB）を
+  読むとその時だけ少し遅くなることがあるので、実験開始前に
+  8台とも起動しておく。
+- 同じ `PARTICIPANT_ID` で2台起動しようとすると、ロック
+  （`/workspace/runtime/.locks/<PARTICIPANT_ID>.lock`）で止まる。
+  ポッドが異常終了してロックだけ残った場合は、どのポッドでも
+  そのIDが起動していないことを確認してからロックフォルダを消す。
+- 全ポッドが同じテンプレート（cuda12.8）であること。
+- 各ポッドで setup（/opt へのインストール）→ start し、被験者URLを
+  1人ずつ渡す。setup は8台並行で実行すれば時間は1台分程度。
+  モデルは共有ボリュームにあれば再ダウンロードされない。
+- テンプレート同梱 ComfyUI（18188）と認証プロキシ（8188）が
+  自動起動している。8188 が埋まっていると実験用 ComfyUI が起動できない。
+  `STOP_TEMPLATE_COMFYUI=1` を付けて start するか、手で監視役・
+  プロキシ・テンプレートComfyUIを止める。
 - コストは起動前に RunPod の現在の料金で再確認すること
   （以前の見積り: 8ポッド約2時間で Secure Cloud 約 $11.0〜14.2、ストレージ別。
   料金・在庫は変わるため鵜呑みにしない）。実験後は速やかに停止/削除する。
@@ -88,9 +123,12 @@ RunPod プロキシ → ブリッジ synths/comfyui_server.py（0.0.0.0:8765、�
 
 保存先は各ポッドの `$EXPERIMENT_DATA_DIR/<PARTICIPANT_ID>/`（既定
 `/workspace/experiment/P001/` 等）。生成候補・解析結果は既定で
-`<repo>/synthax_output/comfyui_jobs/<job_id>/`（`EXPERIMENT_JOBS_DIR` で変更可）。
-**リポジトリとデータは `/workspace`（ボリューム）配下に置くこと。**
-コンテナディスクだけに置くとポッド削除で消える。
+`/workspace/runtime/<PARTICIPANT_ID>/jobs/<job_id>/`
+（`start_experiment.sh` が `EXPERIMENT_JOBS_DIR` を設定する。
+ブリッジ単体起動時は従来どおり `<repo>/synthax_output/comfyui_jobs/`）。
+**リポジトリ・モデル・データは `/workspace` 配下に置くこと。**
+venv と ComfyUI 本体は `/opt`（コンテナディスク）で、消えても
+setup 再実行で戻る。
 
 | ケース | 構成 | 回収方法 |
 |---|---|---|
@@ -114,7 +152,7 @@ ls -l experiment/P001 && unzip -t experiment/P001/*.zip
 - [ ] 各被験者フォルダに image-A / image-B の zip が揃っている
       （`/api/save-status` の件数と、回収先の実ファイルの両方で確認）
 - [ ] 回収した zip が `unzip -t` を通る／中身（settings.json、生成音、解析JSON、調整音）が揃う
-- [ ] 生成候補・解析ログも必要なら `synthax_output/comfyui_jobs/` を回収した
+- [ ] 生成候補・解析ログも必要なら `/workspace/runtime/<PARTICIPANT_ID>/jobs/` を回収した
 - [ ] 上記を確認してからポッドを terminate する（B/Cケースは消すと戻らない）
 - [ ] ネットワークボリューム（Aケース）も不要になったら削除して課金を止める
 
@@ -128,21 +166,20 @@ ls -l experiment/P001 && unzip -t experiment/P001/*.zip
 | `BRIDGE_PORT` | `8765` | ブリッジのポート（RunPod で公開するのはこれのみ） |
 | `BRIDGE_ALLOWED_HOSTS` | （なし） | 追加で許可する Host（カンマ区切り、独自ドメイン用） |
 | `EXPERIMENT_DATA_DIR` | `/workspace/experiment` | 保存zipの親フォルダ |
-| `EXPERIMENT_JOBS_DIR` | `<repo>/synthax_output/comfyui_jobs` | 生成候補・解析結果の置き場所 |
+| `EXPERIMENT_JOBS_DIR` | `/workspace/runtime/<PARTICIPANT_ID>/jobs` | 生成候補・解析結果の置き場所（start_experiment.sh 経由時） |
+| `PARTICIPANT_RUNTIME_DIR` | `/workspace/runtime/<PARTICIPANT_ID>` | 被験者ごとの作業フォルダ（ComfyUI output/temp/input/user、jobs、ログ） |
 | `COMFYUI_AUDIO_WORKFLOW` | Windows ローカルパス | audio-to-audio ワークフロー（無ければ audio モード無効） |
 | `XLA_PYTHON_CLIENT_PREALLOCATE` | `false` | JAX の VRAM 先取り無効 |
 | `XLA_PYTHON_CLIENT_MEM_FRACTION` | `0.35` | JAX の VRAM 使用上限割合 |
 | `TF_FORCE_GPU_ALLOW_GROWTH` | `true` | TensorFlow の VRAM 逐次確保 |
+| `SYNTHAX_VENV` / `COMFYUI_VENV` | `/opt/venv-synthax` / `/opt/venv-comfyui` | venv（コンテナディスク必須） |
+| `COMFYUI_DIR` / `MODELS_DIR` | `/opt/ComfyUI` / `/workspace/ComfyUI/models` | 本体とモデル |
+| `DOWNLOAD_MODELS` | `1` | `0` でモデル自動取得を止める |
+| `STOP_TEMPLATE_COMFYUI` | `0` | `1` でテンプレート側ComfyUI/プロキシを止めて起動 |
 
 ## 未検証項目（実ポッドで確認すること）
 
-- `requirements-gpu.txt` の解決可否（特に `tensorflow[and-cuda]` と
-  `jax[cuda12]` の CUDA ライブラリ競合、CREPE 0.0.16 と Python バージョン）
-- ComfyUI の新規インストール経路（テンプレート同梱 ComfyUI を使う場合は
-  `COMFYUI_PYTHON` 指定でそちらを優先。torch が CUDA 版か要確認）
-- Stable Audio 3 Medium / テキストエンコーダの正確なファイル名・配置・入手元
-  （ワークフローJSONとローカル環境が正。URLは推測で入れていない）
-- LF_SaveAudio ノードの入手元（ローカルからコピーが確実）
-- 生成3候補・解析400ステップの所要時間と VRAM 実測値
-- RunPod プロキシ経由の実ブラウザ動作（AudioWorklet、音声再生、Range 取得）
+- 新しい既定値（/opt 配置、モデル自動取得、8188競合対処）で
+  まっさらなポッドを最初から通すこと
+- 実ポッド2台での同時生成・解析（共有ボリューム、runtime分離、ロック）
 - 8ポッド同時確保の可否と現在の料金

@@ -14,8 +14,13 @@
 #     tensorflow==2.21.0) and check whether TensorFlow still sees the GPU
 #     via the pod image's system CUDA. CREPE on CPU is a workable fallback
 #     (2 s of audio), while JAX on GPU is the important part.
-#   * Preinstall setuptools and wheel, then use pip install --no-build-isolation
-#     if a source build fails (same note as synths/Requirements.txt).
+#   * CREPE 0.0.16 build (hit on the real pod, 2026-12-13): its installer
+#     uses pkg_resources, removed from newer setuptools, so a plain
+#     "pip install -r requirements-gpu.txt" fails while building crepe.
+#     setup_pod.sh handles this: it pins setuptools<81, installs
+#     crepe==0.0.16 first with --no-build-isolation, and unsets the
+#     template's PIP_CONSTRAINT / PIP_BUILD_CONSTRAINT for the analysis
+#     venv. If installing by hand, do the same three things.
 setuptools==80.9.0
 wheel==0.48.0
 crepe==0.0.16

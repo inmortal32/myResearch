@@ -711,7 +711,7 @@ def main() -> int:
         if "LF_SaveAudio" not in get_json("/object_info/LF_SaveAudio"):
             raise ValueError("The LF_SaveAudio node is not available in ComfyUI.")
         server = BridgeServer(
-            args.port, text_workflow.resolve() if text_workflow else None, args.python.resolve(),
+            args.port, text_workflow.resolve() if text_workflow else None, args.python.absolute(),  # venv python の symlink を解決しない
             audio_workflow.resolve() if audio_workflow else None, args.input_audio.resolve(),
             host=args.host,
         )

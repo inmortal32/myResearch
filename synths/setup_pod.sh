@@ -2,12 +2,24 @@
 # RunPod ポッド（RTX 4090 想定）の実験環境セットアップ。
 #
 # 冪等寄り: 既にある venv / ComfyUI / モデルは再利用し、不足分だけ入れる。
-# 実ポッドでは未検証。まず1ポッドで通してから8ポッドに展開すること。
+# 2026-12-13/14 1ポッド確認（RTX 4090、cuda12.8テンプレート）で
+# 生成→解析（約20秒）→保存まで実証済みの構成に合わせた版。
+# 重要: /workspace はネットワークFSで、小さいファイルを大量に読む
+# venv の import が極端に遅い（TensorFlow import 68〜77秒）。
+# venv と ComfyUI 本体はコンテナディスク /opt に置く（import 約3秒）。
+# コンテナディスクはポッド停止/終了で消えるので、ポッド起動ごとに
+# このスクリプトで /opt へ直接インストールする（/workspace から
+# 16GB の venv をコピーしない）。モデル・実験データ・jobs は
+# /workspace（共有ネットワークボリューム可）に置く。
 #
 # 主な環境変数（すべて任意）:
 #   WORKSPACE=/workspace            永続ボリュームのマウント先
 #   REPO_DIR=$WORKSPACE/myResearch  このリポジトリの配置先
-#   COMFYUI_DIR=$WORKSPACE/ComfyUI  ComfyUI の配置先
+#   COMFYUI_DIR=/opt/ComfyUI        ComfyUI 本体（コンテナディスク）
+#   MODELS_DIR=$WORKSPACE/ComfyUI/models  モデル（共有ボリューム可）
+#   SYNTHAX_VENV=/opt/venv-synthax  解析用 venv（コンテナディスク）
+#   COMFYUI_VENV=/opt/venv-comfyui  ComfyUI 用 venv（コンテナディスク）
+#   DOWNLOAD_MODELS=0               Hugging Face からのモデル自動取得を止める
 #   COMFYUI_PYTHON=...              既存 ComfyUI の python（テンプレート同梱時）
 #   WORKFLOW_JSON=...               API形式ワークフローJSON（モデル名の確認に使う）
 #   STABLE_AUDIO_MODEL_URL=...      モデルをURLから入れる場合（配置先は下記）
@@ -18,9 +30,10 @@ set -euo pipefail
 
 WORKSPACE="${WORKSPACE:-/workspace}"
 REPO_DIR="${REPO_DIR:-$WORKSPACE/myResearch}"
-COMFYUI_DIR="${COMFYUI_DIR:-$WORKSPACE/ComfyUI}"
-SYNTHAX_VENV="${SYNTHAX_VENV:-$WORKSPACE/venv-synthax}"
-COMFYUI_VENV="${COMFYUI_VENV:-$WORKSPACE/venv-comfyui}"
+COMFYUI_DIR="${COMFYUI_DIR:-/opt/ComfyUI}"
+MODELS_DIR="${MODELS_DIR:-$WORKSPACE/ComfyUI/models}"
+SYNTHAX_VENV="${SYNTHAX_VENV:-/opt/venv-synthax}"
+COMFYUI_VENV="${COMFYUI_VENV:-/opt/venv-comfyui}"
 EXPERIMENT_DATA_DIR="${EXPERIMENT_DATA_DIR:-/workspace/experiment}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -51,9 +64,29 @@ echo "python: $PY_BIN ($($PY_BIN --version 2>&1))"
 if [ ! -x "$SYNTHAX_VENV/bin/python" ]; then
   "$PY_BIN" -m venv "$SYNTHAX_VENV"
 fi
-"$SYNTHAX_VENV/bin/python" -m pip install --upgrade pip setuptools wheel
-"$SYNTHAX_VENV/bin/python" -m pip install -r "$SCRIPT_DIR/requirements-gpu.txt"
+# 解析用 venv の pip は、テンプレート側の pip 設定から切り離す。
+# runpod/comfyui テンプレートは PIP_CONSTRAINT / PIP_BUILD_CONSTRAINT に
+# ComfyUI 用の制約ファイルを設定しており、そのままでは
+# --no-build-isolation と競合して CREPE のインストールが失敗する
+# （2026-12-13 1ポッド確認で実際に発生）。torch 用の追加インデックスも
+# 解析用 venv には不要なので外す。
+synthax_pip() {
+  env -u PIP_CONSTRAINT -u PIP_BUILD_CONSTRAINT -u PIP_EXTRA_INDEX_URL \
+    "$SYNTHAX_VENV/bin/python" -m pip "$@"
+}
+# setuptools は 81 未満に固定する。CREPE 0.0.16 のインストーラが
+# 新しい setuptools で削除された pkg_resources を使うため。
+# （requirements-gpu.txt の setuptools==80.9.0 と同じ意図）
+synthax_pip install --upgrade pip "setuptools<81" wheel
+# CREPE は先に --no-build-isolation で入れる。ビルド用の隔離環境に
+# 最新 setuptools が入ると pkg_resources が無くて失敗するため。
+# 先に入れておけば、下の requirements 一括インストールでは
+# 「導入済み」として飛ばされる。
+synthax_pip install --no-build-isolation "crepe==0.0.16"
+synthax_pip install -r "$SCRIPT_DIR/requirements-gpu.txt"
 
+NVIDIA_LIB_DIRS="$(find "$SYNTHAX_VENV" -path '*/site-packages/nvidia/*/lib' -type d 2>/dev/null | tr '\n' ':')"
+export LD_LIBRARY_PATH="${NVIDIA_LIB_DIRS}${LD_LIBRARY_PATH:-}"
 echo "== Verify JAX / TensorFlow see the GPU =="
 "$SYNTHAX_VENV/bin/python" - <<'PY'
 import jax
@@ -77,6 +110,15 @@ PY
 echo "== ComfyUI =="
 if [ ! -d "$COMFYUI_DIR" ]; then
   git clone --depth 1 https://github.com/comfyanonymous/ComfyUI "$COMFYUI_DIR"
+fi
+mkdir -p "$MODELS_DIR/checkpoints" "$MODELS_DIR/text_encoders"
+if [ ! -L "$COMFYUI_DIR/models" ]; then
+  if find "$MODELS_DIR" -name '*.safetensors' 2>/dev/null | grep -q .; then
+    echo "ERROR: $COMFYUI_DIR/models に実モデルがあります。$MODELS_DIR へ移してから再実行してください。" >&2
+    exit 1
+  fi
+  rm -rf "$COMFYUI_DIR/models"
+  ln -s "$MODELS_DIR" "$COMFYUI_DIR/models"
 fi
 if [ -n "${COMFYUI_PYTHON:-}" ]; then
   echo "既存 ComfyUI python を使用: $COMFYUI_PYTHON"
@@ -104,37 +146,56 @@ PY
 
 echo "== Custom nodes (LF_SaveAudio) =="
 # ブリッジは LF_SaveAudio ノードの存在を起動時に確認する。
-# 確実なのはローカル環境の ComfyUI/custom_nodes から同じものをコピーすること。
+# 既定は公式リポジトリ lucafoscili/lf-nodes を clone する（2026-12-13 実証）。
 if ls "$COMFYUI_DIR/custom_nodes" 2>/dev/null | grep -qi "lf"; then
   echo "LF 系ノードらしきフォルダあり: $(ls "$COMFYUI_DIR/custom_nodes" | grep -i lf)"
-elif [ -n "${LF_NODES_REPO_URL:-}" ]; then
-  git clone --depth 1 "$LF_NODES_REPO_URL" "$COMFYUI_DIR/custom_nodes/LF-Nodes"
-  if [ -f "$COMFYUI_DIR/custom_nodes/LF-Nodes/requirements.txt" ]; then
-    "$COMFYUI_PYTHON" -m pip install -r "$COMFYUI_DIR/custom_nodes/LF-Nodes/requirements.txt"
-  fi
 else
-  echo "WARNING: LF_SaveAudio ノードが見つかりません。次のどちらかで入れてください:"
-  echo "  1) ローカルの ComfyUI/custom_nodes から該当フォルダをコピー（推奨・同一版）"
-  echo "  2) LF_NODES_REPO_URL=<git URL> を付けて再実行"
+  LF_NODES_REPO_URL="${LF_NODES_REPO_URL:-https://github.com/lucafoscili/lf-nodes.git}"
+  git clone --depth 1 "$LF_NODES_REPO_URL" "$COMFYUI_DIR/custom_nodes/lf-nodes"
+  if [ -f "$COMFYUI_DIR/custom_nodes/lf-nodes/requirements.txt" ]; then
+    "$COMFYUI_PYTHON" -m pip install -r "$COMFYUI_DIR/custom_nodes/lf-nodes/requirements.txt"
+  fi
 fi
 
 echo "== Models (Stable Audio 3 Medium + text encoder) =="
 # ワークフローJSONが参照するモデルファイル名を列挙し、実在を確認する。
 # ファイル名・配置サブフォルダ（diffusion_models / checkpoints / text_encoders /
 # vae 等）はローカル環境と完全に一致させること。URLは推測で入れない。
-mkdir -p "$COMFYUI_DIR/models/diffusion_models" "$COMFYUI_DIR/models/text_encoders" \
-         "$COMFYUI_DIR/models/checkpoints" "$COMFYUI_DIR/models/vae"
-download_if_set() {  # $1=URL $2=配置先ファイル
+mkdir -p "$MODELS_DIR/diffusion_models" "$MODELS_DIR/text_encoders" \
+         "$MODELS_DIR/checkpoints" "$MODELS_DIR/vae"
+# 既定で Hugging Face からポッドへ直接ダウンロードする（2026-12-13 実証）。
+#   Comfy-Org/stable-audio-3: checkpoints/stable_audio_3_medium.safetensors (8.6G)
+#                             text_encoders/t5gemma_b_b_ul2.safetensors (1.2G)
+#   Comfy-Org/Qwen3.5:        text_encoders/qwen3.5_2b_bf16.safetensors (4.3G)
+# 止めたい場合は DOWNLOAD_MODELS=0。既にあるファイルは再取得しない。
+if [ "${DOWNLOAD_MODELS:-1}" != "0" ]; then
+  MODELS_DIR="$MODELS_DIR" "$COMFYUI_PYTHON" - <<'PYEOF'
+import os
+from pathlib import Path
+from huggingface_hub import hf_hub_download
+models = Path(os.environ["MODELS_DIR"])
+for repo, filename in [
+    ("Comfy-Org/stable-audio-3", "checkpoints/stable_audio_3_medium.safetensors"),
+    ("Comfy-Org/stable-audio-3", "text_encoders/t5gemma_b_b_ul2.safetensors"),
+    ("Comfy-Org/Qwen3.5", "text_encoders/qwen3.5_2b_bf16.safetensors"),
+]:
+    if (models / filename).is_file():
+        print(f"model exists: {filename}")
+    else:
+        print(f"model download: {repo} {filename}")
+        hf_hub_download(repo, filename, local_dir=str(models))
+PYEOF
+fi
+download_if_set() {
   if [ -n "$1" ] && [ ! -f "$2" ]; then
     echo "download: $2"
     curl -fL "$1" -o "$2.part" && mv "$2.part" "$2"
   fi
 }
-# 配置先ファイル名はワークフローの参照名に合わせること（下はプレースホルダ）
 download_if_set "${STABLE_AUDIO_MODEL_URL:-}" \
-  "$COMFYUI_DIR/models/diffusion_models/${STABLE_AUDIO_MODEL_FILE:-stable-audio-3-medium.safetensors}"
+  "$MODELS_DIR/checkpoints/${STABLE_AUDIO_MODEL_FILE:-stable_audio_3_medium.safetensors}"
 download_if_set "${TEXT_ENCODER_URL:-}" \
-  "$COMFYUI_DIR/models/text_encoders/${TEXT_ENCODER_FILE:-text-encoder.safetensors}"
+  "$MODELS_DIR/text_encoders/${TEXT_ENCODER_FILE:-t5gemma_b_b_ul2.safetensors}"
 if [ -n "${WORKFLOW_JSON:-}" ] && [ -f "${WORKFLOW_JSON:-}" ]; then
   echo "ワークフローが参照するモデルファイル:"
   grep -oE '"[^"]+\.(safetensors|ckpt|pt|pth|bin)"' "$WORKFLOW_JSON" | sort -u || true
@@ -142,8 +203,8 @@ if [ -n "${WORKFLOW_JSON:-}" ] && [ -f "${WORKFLOW_JSON:-}" ]; then
   grep -oE '"class_type": *"[^"]+"' "$WORKFLOW_JSON" | sort -u || true
   missing=0
   for f in $(grep -oE '[^"/]+\.(safetensors|ckpt|pt|pth|bin)' "$WORKFLOW_JSON" | sort -u); do
-    if ! find "$COMFYUI_DIR/models" -name "$f" | grep -q .; then
-      echo "  MISSING: $f （ComfyUI/models 配下に配置してください）"
+    if ! find "$MODELS_DIR" -name "$f" | grep -q .; then
+      echo "  MISSING: $f （$MODELS_DIR 配下に配置してください）"
       missing=1
     fi
   done
