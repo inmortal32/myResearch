@@ -85,16 +85,7 @@
           <input id="master-gain" type="range" min="0" max="1" step="0.01" value="0.3">
         </div>
       </div>
-      <div class="octave-control" aria-label="鍵盤の高さの調整">
-        <button id="octave-down" class="secondary" type="button" aria-label="鍵盤を1オクターブ下げる">低くする −</button>
-        <output id="keyboard-range" aria-live="polite">C3 - B4</output>
-        <button id="octave-up" class="secondary" type="button" aria-label="鍵盤を1オクターブ上げる">高くする ＋</button>
-      </div>
-      <div id="keyboard" class="keyboard" aria-label="2オクターブのピアノ鍵盤"></div>
-      <div class="play-actions">
-        <span id="playing-note" class="muted">演奏中の音はありません</span>
-      </div>
-      <p class="hint">下のつまみは、音を鳴らしながら動かすと変化が分かりやすくなります。真ん中（0）が、変換したままの元の音です。</p>
+      <p class="hint">下のパラメータは、鍵盤（画面下に固定表示）を鳴らしながら動かすと変化が分かりやすくなります。真ん中（0）が、変換したままの元の音です。</p>
     </section>
 
     <section class="control-grid wavetable-controls">
@@ -164,6 +155,20 @@
           <div class="slider-ends"><span>なし</span><span>クセのある音</span></div>
         </div>
       </section>
+    </section>
+
+    <section class="keyboard-bar" aria-label="鍵盤">
+      <div class="octave-control" aria-label="鍵盤の高さの調整">
+        <button id="octave-down" class="secondary" type="button" aria-label="鍵盤を1オクターブ下げる">低くする −</button>
+        <output id="keyboard-range" aria-live="polite">C3 - B4</output>
+        <button id="octave-up" class="secondary" type="button" aria-label="鍵盤を1オクターブ上げる">高くする ＋</button>
+      </div>
+      <div class="keyboard-scroll">
+        <div id="keyboard" class="keyboard" aria-label="2オクターブのピアノ鍵盤"></div>
+      </div>
+      <div class="play-actions">
+        <span id="playing-note" class="muted">演奏中の音はありません</span>
+      </div>
     </section>
 
     <section class="panel file-panel" aria-labelledby="file-heading">

@@ -73,10 +73,14 @@ h3 { margin: 1.2rem 0 0.75rem; font-size: 1rem; }
 .note-control { display: grid; gap: 0.25rem; color: #58647b; font-size: 0.85rem; }
 .note-control span { display: flex; align-items: center; gap: 0.4rem; }
 .note-control input { width: 5rem; padding: 0.3rem; border: 1px solid #cbd3e1; border-radius: 5px; }
-.keyboard { display: grid; grid-template-columns: repeat(12, minmax(36px, 1fr)); gap: 5px; margin-top: 1rem; }
-.key { min-height: 72px; border: 1px solid #c7cfdd; border-radius: 0 0 7px 7px; color: #24314b; background: linear-gradient(#fff, #f1f3f8); touch-action: none; user-select: none; }
-.key.black { color: #fff; border-color: #111827; background: linear-gradient(#44506a, #1d273b); }
+.keyboard-scroll { overflow-x: auto; margin-top: 0.45rem; }
+.keyboard { position: relative; display: flex; width: 100%; min-width: 560px; height: 110px; }
+.key { flex: 1 1 0; min-width: 0; height: 100%; padding: 0.25rem 0 0.5rem; display: flex; flex-direction: column; justify-content: flex-end; align-items: center; border: 1px solid #c7cfdd; border-radius: 0 0 7px 7px; color: #24314b; background: linear-gradient(#fff, #f1f3f8); touch-action: none; user-select: none; }
+.key.black { position: absolute; z-index: 1; top: 0; left: calc(var(--white-index) * 100% / 14); transform: translateX(-50%); width: calc(100% / 14 * 0.62); height: 64%; padding-bottom: 0.35rem; color: #fff; border-color: #111827; background: linear-gradient(#44506a, #1d273b); font-size: clamp(0.55rem, 0.9vw, 0.75rem); white-space: nowrap; }
+.key:hover { background: linear-gradient(#edf4ff, #dce8fa); }
+.key.black:hover { background: linear-gradient(#53617d, #2c3a55); }
 .key.active, .key.black.active { color: #fff; border-color: #1d4e9f; background: #4a77c9; }
+.key:focus-visible { z-index: 2; }
 .key span { display: block; font-size: 0.7rem; font-weight: 500; }
 .play-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 0.8rem; margin-top: 0.9rem; }
 .hint { margin: 0.6rem 0 0; font-size: 0.82rem; }
@@ -97,7 +101,6 @@ hr { border: 0; border-top: 1px solid #e8ebf1; margin: 1rem 0; }
   .app { width: min(100% - 1rem, 560px); padding-top: 0.7rem; }
   .control-grid { grid-template-columns: 1fr; }
   .control-grid .panel:last-child { grid-column: auto; }
-  .keyboard { grid-template-columns: repeat(6, minmax(38px, 1fr)); }
   .section-heading { flex-direction: column; }
   .file-panel { align-items: stretch; }
   .file-button, .file-panel button { justify-content: center; }
@@ -123,3 +126,46 @@ button.small { padding: 0.4rem 0.7rem; font-size: 0.85rem; }
 .file-button.secondary-file { color: #263656; background: #e7ebf3; }
 .file-button.secondary-file:hover { background: #d7dfed; }
 :focus-visible { outline: 3px solid #7aa2e0; outline-offset: 2px; }
+
+/* --- 2026-12-15 レイアウト改善（一画面化） ---
+   目的: 鍵盤とパラメータの行き来でスクロールが多発しないようにする。
+   変更は見た目のみ。ID・スライダー範囲・初期値は不変。 */
+.app { width: min(1320px, 100% - 1.5rem); padding: 0.6rem 0 1rem; }
+.header { padding: 0.2rem 0 0.6rem; }
+h1 { font-size: clamp(1.35rem, 2.6vw, 1.9rem); }
+.intro { margin: 0.3rem 0; font-size: 0.86rem; line-height: 1.45; }
+.steps { margin-top: 0.55rem; }
+.steps li { padding: 0.25rem 0.65rem; font-size: 0.82rem; }
+.panel { padding: 0.75rem 0.85rem; margin-bottom: 0.65rem; border-radius: 10px; }
+h2 { margin: 0 0 0.55rem; font-size: 1.02rem; }
+h3 { margin: 0.7rem 0 0.45rem; font-size: 0.92rem; }
+.hint { margin-top: 0.35rem; font-size: 0.78rem; line-height: 1.4; }
+.generation-panel textarea { padding: 0.45rem; }
+.play-actions { margin-top: 0.55rem; gap: 0.6rem; }
+button, .file-button { padding: 0.5rem 0.8rem; }
+.base-prompt-check { margin-top: 0.55rem; }
+/* 候補3つを横並びに */
+#candidate-list:not([hidden]) { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0.6rem; align-items: start; }
+#candidate-list > h3, #candidate-list > .hint, #candidate-list > .play-actions, #candidate-list > progress { grid-column: 1 / -1; }
+.candidate { margin-bottom: 0; padding: 0.55rem 0.7rem; }
+.candidate audio { width: 100%; }
+/* パラメータ4グループを横並びに（音色/音の形/ゆれ/フィルター） */
+.control-grid { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.65rem; margin-bottom: 0.65rem; }
+.slider-control { gap: 0.15rem; margin: 0.5rem 0; }
+.slider-control label { font-size: 0.83rem; }
+.slider-ends { font-size: 0.72rem; }
+.slider-control input[type="range"] { min-height: 1.15rem; margin: 0; }
+.control-row { margin: 0.4rem 0; }
+/* 鍵盤を画面下部に固定表示（パラメータ操作中も常に見える） */
+.keyboard-bar { position: sticky; bottom: 0.4rem; z-index: 20; padding: 0.5rem 0.7rem 0.55rem; border: 1px solid #cbd3e1; border-radius: 12px; background: #fffffff2; box-shadow: 0 6px 22px #17203326; backdrop-filter: blur(4px); margin-bottom: 0.65rem; }
+.keyboard-bar .octave-control { margin-top: 0; }
+.keyboard-bar .octave-control button { padding: 0.3rem 0.6rem; font-size: 0.85rem; }
+.keyboard-bar .play-actions { margin-top: 0.35rem; }
+.master-volume { min-width: 160px; }
+@media (max-width: 1080px) {
+  .control-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  #candidate-list:not([hidden]) { grid-template-columns: 1fr; }
+}
+@media (max-width: 700px) {
+  .control-grid { grid-template-columns: 1fr; }
+}

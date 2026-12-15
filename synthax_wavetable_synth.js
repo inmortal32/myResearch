@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (id) => document.getElementById(id);
-const keyBindings = ["a", "w", "s", "e", "d", "f", "t", "g", "y", "h", "u", "j", "k", "o", "l", "p", ";", "'", "]", "2", "3", "4", "5", "6"];
+const keyBindings = ["a", "w", "s", "e", "d", "f", "t", "g", "y", "h", "u", "j", "k", "o", "l", "p", ";", ":", "[", "2", "3", "4", "5", "6"];
 const blackNotes = new Set([1, 3, 6, 8, 10]);
 const keyboardNoteCount = 24;
 const minKeyboardBaseNote = 0;
@@ -622,11 +622,18 @@ function buildKeyboard() {
   $("keyboard-range").textContent = `${midiName(keyboardBaseNote)} - ${midiName(lastNote)}`;
   $("octave-down").disabled = keyboardBaseNote - 12 < minKeyboardBaseNote;
   $("octave-up").disabled = keyboardBaseNote + 12 > maxKeyboardBaseNote;
+  let whiteKeyCount = 0;
   for (let offset = 0; offset < keyboardNoteCount; offset += 1) {
     const note = keyboardBaseNote + offset;
     const button = document.createElement("button");
     button.type = "button";
-    button.className = `key${blackNotes.has(offset % 12) ? " black" : ""}`;
+    const isBlack = blackNotes.has(offset % 12);
+    button.className = `key${isBlack ? " black" : ""}`;
+    if (isBlack) {
+      button.style.setProperty("--white-index", whiteKeyCount);
+    } else {
+      whiteKeyCount += 1;
+    }
     button.setAttribute("aria-label", `${midiName(note)} を演奏`);
     button.innerHTML = `${midiName(note)}<span>${keyBindings[offset].toUpperCase()}</span>`;
     button.addEventListener("pointerdown", (event) => {
